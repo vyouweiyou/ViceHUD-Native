@@ -1,0 +1,8 @@
+asset	kind	start_ms	end_ms	role	text
+test/A	police	0	1000	调度	收到。
+test/A	police	1000	2200	调度	请确认位置。
+test/B	police	0	1200	警员	正在返回。
+test/N	npc	0	3000	路人	早上好。
+test/R	radio	0	1200	主持人	欢迎收听。
+test/M	music	0	1000		第一句
+test/M	music	1200	2000		第二句

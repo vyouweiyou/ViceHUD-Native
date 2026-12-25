@@ -1,0 +1,26 @@
+# Build outputs & binaries
+build*/
+dist/
+*.o
+*.obj
+*.bin
+*.elf
+*.exe
+*.pdb
+*.pyc
+__pycache__/
+
+# Local data, game dumps, research scratch & personal handoff notes
+local/
+*.vhi
+*.vhb
+*.sqlite
+*.log
+HANDOFF.md
+PHASE2.md
+
+# IDE / OS
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db

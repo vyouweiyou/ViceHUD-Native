@@ -1,0 +1,6 @@
+{"session":1,"seq":1,"instance":1,"asset":"test/A","kind":"police","position_ms":0,"state":"playing","audible":"yes","story":"hidden"}
+{"session":1,"seq":2,"instance":1,"asset":"test/A","kind":"police","position_ms":0,"state":"stopped","audible":"yes","story":"hidden"}
+{"session":1,"seq":3,"instance":2,"asset":"test/B","kind":"police","position_ms":0,"state":"playing","audible":"yes","story":"hidden"}
+{"session":1,"seq":4,"instance":2,"asset":"test/B","kind":"police","position_ms":0,"state":"stopped","audible":"yes","story":"hidden"}
+{"session":1,"seq":5,"instance":3,"asset":"test/A","kind":"police","position_ms":0,"state":"playing","audible":"yes","story":"hidden"}
+{"session":1,"seq":6,"instance":3,"asset":"test/A","kind":"police","position_ms":0,"state":"stopped","audible":"yes","story":"hidden"}
