@@ -2,7 +2,21 @@
 
 All notable changes to **ViceHUD Native** are documented in this file.
 
-> **Database Compatibility**: Releases `v0.5.3` through `v0.10.1` share the same compressed subtitle index schema (`VHUD01LE` / `VHB1`, built from Veyra-LocalizationPlus `2026.12.7`). Upgrading the plugin ELF does **not** require re-uploading `vicehud.vhi` or `vicehud_banks.vhb`.
+> **Database Compatibility**: Releases `v0.5.3` through `v0.10.2` share the same compressed subtitle index schema (`VHUD01LE` / `VHB1`, built from Veyra-LocalizationPlus `2026.12.7`). Upgrading the plugin ELF does **not** require re-uploading `vicehud.vhi` or `vicehud_banks.vhb`.
+
+---
+
+## [v0.10.2] - 2026-12-26
+
+### Added
+- **Lyrics Behavior During Story Dialogue (`lyrics_hide_on_story`)**: Added a dedicated setting in both the in-game native 4K menu (`滚动歌词 → 剧情对白时歌词`) and LAN Web UI. Defaults to **Keep Visible (`保持显示`)** so lyrics no longer flicker on and off during phone calls or in-car conversations while native bottom subtitles remain strictly yielded to story dialogue; optional **Auto-Hide (`自动避让`)** mode includes a 2.5 s debounce cooldown.
+- **Dynamic Shortcut Hint in Startup Toast**: Startup confirmation now displays the currently configured menu trigger (e.g., `ViceHUD Native v0.10.2 已启动 · 触摸板向左滑打开设置`), omitted cleanly when shortcuts are disabled.
+
+### Fixed
+- **Missing "Next Line" Lyrics After Switching Radio Stations**: Replaced the unreserved slot lookup in `update_scrolling_lyrics()` with a two-pass reservation-mask virtual pool allocator (`assign_lyric_pool_slots()`), preventing `cur` and `nxt` from colliding on the same free slot during station switches, mid-song tune-ins, or 2-row mode. Covered by 4 new regression cases in `tests/test_config.cpp`.
+- **2.5-Second Startup Delay Before Lyrics Appeared**: Tracked the startup toast's subtitle ID in `own_id` so `inspect_sub_mgr()` no longer misclassifies our own toast as a main-story subtitle and stalls the WavePool/lyrics loop on launch; also avoided waiting 20 s for an unused `/data/leonida` directory on `01.003.001`.
+- **Passenger-Seat Audio Ducking Dropouts**: Lowered passenger radio lane gain threshold to `0.015` and kept the locked station active while present in `RadioMgr + 0x980` so phone-call audio ducking does not cut out passenger lyrics.
+- **Clearer 3-Row / 2-Row Menu Label**: Renamed the toggle label from `显示上一句` to **`歌词排数模式`** (`三排 (含上一句)` / `双排 (当前+下一句)`) in both the native menu and Web UI (preserving `lyrics_show_prev` config compatibility).
 
 ---
 

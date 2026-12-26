@@ -25,6 +25,7 @@ struct ViceConfig {
     bool lyrics_scroll = true;
     bool lyrics_show_prev = true;   // true = prev+cur+next scrolling, false = cur+next only
     bool lyrics_banner = true;
+    bool lyrics_hide_on_story = false; // false = keep lyrics during phone calls / story dialogue (default), true = auto-hide with 2.5s debounce
     uint32_t lyrics_anim_ms = 280u;
     float lyrics_x = 2480.0f;
     float lyrics_y = 824.0f;
@@ -80,6 +81,7 @@ struct ViceConfig {
         else if (k == "lyrics_scroll") lyrics_scroll = (v != "0" && v != "false");
         else if (k == "lyrics_show_prev") lyrics_show_prev = (v != "0" && v != "false");
         else if (k == "lyrics_banner") lyrics_banner = (v != "0" && v != "false");
+        else if (k == "lyrics_hide_on_story") lyrics_hide_on_story = (v == "1" || v == "true");
         else if (k == "lyrics_anim_ms") lyrics_anim_ms = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
         else if (k == "lyrics_x") lyrics_x = std::strtof(v.c_str(), nullptr);
         else if (k == "lyrics_y") lyrics_y = std::strtof(v.c_str(), nullptr);
@@ -119,7 +121,7 @@ struct ViceConfig {
         FILE* f = std::fopen(path, "wb");
         if (!f) return false;
         std::fprintf(f,
-            "# ViceHUD Native v0.10.1 Configuration (Hot-Reloaded)\n"
+            "# ViceHUD Native v0.10.2 Configuration (Hot-Reloaded)\n"
             "enabled=%d\n"
             "police_mode=%s\n"
             "police_bg_alpha=%.2f\n"
@@ -131,6 +133,7 @@ struct ViceConfig {
             "lyrics_scroll=%d\n"
             "lyrics_show_prev=%d\n"
             "lyrics_banner=%d\n"
+            "lyrics_hide_on_story=%d\n"
             "lyrics_anim_ms=%u\n"
             "lyrics_x=%.0f\n"
             "lyrics_y=%.0f\n"
@@ -152,6 +155,7 @@ struct ViceConfig {
             lyrics_scroll ? 1 : 0,
             lyrics_show_prev ? 1 : 0,
             lyrics_banner ? 1 : 0,
+            lyrics_hide_on_story ? 1 : 0,
             lyrics_anim_ms,
             lyrics_x, lyrics_y, lyrics_font_scale,
             npc_min_gain, npc_keep_gain, npc_max_lines,
@@ -165,10 +169,10 @@ struct ViceConfig {
     std::string to_json() const {
         char buf[1024];
         std::snprintf(buf, sizeof(buf),
-            "{\"version\":\"v0.10.1\",\"enabled\":%s,\"police_tactical\":%s,"
+            "{\"version\":\"v0.10.2\",\"enabled\":%s,\"police_tactical\":%s,"
             "\"police_bg_alpha\":%.2f,\"police_x\":%.0f,\"police_y\":%.0f,\"police_font_scale\":%.2f,"
             "\"lyrics_enabled\":%s,\"lyrics_bilingual\":%s,\"lyrics_scroll\":%s,"
-            "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_anim_ms\":%u,"
+            "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_hide_on_story\":%s,\"lyrics_anim_ms\":%u,"
             "\"lyrics_x\":%.0f,\"lyrics_y\":%.0f,\"lyrics_font_scale\":%.2f,"
             "\"npc_min_gain\":%.3f,\"npc_keep_gain\":%.3f,\"npc_max_lines\":%d,"
             "\"pol_min_gain\":%.3f,\"pol_keep_gain\":%.3f,\"hysteresis_ms\":%u,"
@@ -181,6 +185,7 @@ struct ViceConfig {
             lyrics_scroll ? "true" : "false",
             lyrics_show_prev ? "true" : "false",
             lyrics_banner ? "true" : "false",
+            lyrics_hide_on_story ? "true" : "false",
             lyrics_anim_ms,
             lyrics_x, lyrics_y, lyrics_font_scale,
             npc_min_gain, npc_keep_gain, npc_max_lines,
@@ -326,4 +331,81 @@ inline PoliceTacticalUpdate classify_tactical_event(const std::string& role,
 
     // 8. Ordinary Dispatch (Cold White #E2E8F0)
     return {PoliceTacticalKind::NormalDispatch, 0xE2E8F0u, "#E2E8F0", nullptr, nullptr, 0, false, false};
+}
+
+// ---- Collision-Free 5-Slot Virtual Lyric Pool Allocator ----
+// Pass 1 preserves existing on-screen slot identities (smooth mid-flight scroll without jumps).
+// Pass 2 assigns distinct free/recyclable slots via a reservation bitmask so cur & nxt never collide.
+struct LyricSlotAssignment {
+    int prev = -1;
+    int cur  = -1;
+    int nxt  = -1;
+};
+
+template <typename SlotT>
+inline LyricSlotAssignment assign_lyric_pool_slots(
+    const SlotT* pool,
+    uint32_t track_id,
+    bool want_prev, size_t prev_idx,
+    bool want_cur,  size_t cur_idx,
+    bool want_nxt,  size_t nxt_idx)
+{
+    LyricSlotAssignment out{};
+    uint32_t reserved = 0;
+
+    auto find_existing = [&](bool want, size_t cue_idx) -> int {
+        if (!want) return -1;
+        for (int i = 0; i < 5; ++i) {
+            if ((reserved & (1u << i)) != 0u) continue;
+            if (pool[i].role >= 1 && pool[i].track_id == track_id && pool[i].cue_idx == cue_idx) {
+                reserved |= (1u << i);
+                return i;
+            }
+        }
+        return -1;
+    };
+
+    auto alloc_fresh = [&]() -> int {
+        for (int i = 0; i < 5; ++i) {
+            if ((reserved & (1u << i)) == 0u && pool[i].role == -1) {
+                reserved |= (1u << i);
+                return i;
+            }
+        }
+        int best = -1;
+        uint64_t best_t = UINT64_MAX;
+        for (int i = 0; i < 5; ++i) {
+            if ((reserved & (1u << i)) == 0u && pool[i].role == 0 && pool[i].free_after_ms < best_t) {
+                best_t = pool[i].free_after_ms;
+                best = i;
+            }
+        }
+        if (best >= 0) {
+            reserved |= (1u << best);
+            return best;
+        }
+        for (int i = 0; i < 5; ++i) {
+            if ((reserved & (1u << i)) == 0u && pool[i].role != 2) {
+                reserved |= (1u << i);
+                return i;
+            }
+        }
+        for (int i = 0; i < 5; ++i) {
+            if ((reserved & (1u << i)) == 0u) {
+                reserved |= (1u << i);
+                return i;
+            }
+        }
+        return -1;
+    };
+
+    out.cur  = find_existing(want_cur,  cur_idx);
+    out.prev = find_existing(want_prev, prev_idx);
+    out.nxt  = find_existing(want_nxt,  nxt_idx);
+
+    if (want_cur  && out.cur  < 0) out.cur  = alloc_fresh();
+    if (want_nxt  && out.nxt  < 0) out.nxt  = alloc_fresh();
+    if (want_prev && out.prev < 0) out.prev = alloc_fresh();
+
+    return out;
 }

@@ -25,7 +25,7 @@ static constexpr const char kSettingsHtml[] = R"HTML(<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>ViceHUD Native v0.10.1 设置</title>
+<title>ViceHUD Native v0.10.2 设置</title>
 <style>
 :root{--bg:#090d16;--card:#111827;--line:#1f2937;--fg:#f3f4f6;--mut:#9ca3af;--cyan:#38bdf8;--pink:#f472b6;--red:#ef4444;--ok:#34d399}
 *{box-sizing:border-box}
@@ -63,7 +63,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
       <div class="brand">ViceHUD Native</div>
       <div class="sub">PS5 GTA VI 独立离线字幕与 HUD 增强 · 实时热重载</div>
     </div>
-    <span class="badge" id="ver">v0.10.1</span>
+    <span class="badge" id="ver">v0.10.2</span>
   </header>
 
   <div class="tabs">
@@ -83,8 +83,9 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
     <div class="row"><div><div class="lbl">启用右侧歌词</div><div class="sub">支持车载电台、耳机电台与副驾驶听歌</div></div><div class="ctl"><input type="checkbox" id="lyrics_enabled"/></div></div>
     <div class="row"><div><div class="lbl">中英双语显示</div><div class="sub">关闭后仅显示中文歌词</div></div><div class="ctl"><input type="checkbox" id="lyrics_bilingual"/></div></div>
     <div class="row"><div><div class="lbl">连续滚动动画</div><div class="sub">开启为 280ms 缓动滚动，关闭为柔和切句</div></div><div class="ctl"><input type="checkbox" id="lyrics_scroll"/></div></div>
-    <div class="row"><div><div class="lbl">显示上一句（三排模式）</div><div class="sub">关闭后仅显示“当前句 + 下一句”清爽双排</div></div><div class="ctl"><input type="checkbox" id="lyrics_show_prev"/></div></div>
+    <div class="row"><div><div class="lbl">歌词排数模式</div><div class="sub">三排为“上一句+当前+下一句”；双排为清爽“当前+下一句”</div></div><div class="ctl"><select id="lyrics_show_prev"><option value="true">三排（含上一句）</option><option value="false">双排（当前+下一句）</option></select></div></div>
     <div class="row"><div><div class="lbl">切歌信息横幅</div><div class="sub">切歌时渐入显示歌名、歌手与原生电台名</div></div><div class="ctl"><input type="checkbox" id="lyrics_banner"/></div></div>
+    <div class="row"><div><div class="lbl">剧情对白时歌词</div><div class="sub">保持显示可避免接电话/车内剧情聊天时歌词闪烁；自动避让带 2.5s 防抖</div></div><div class="ctl"><select id="lyrics_hide_on_story"><option value="false">保持显示（默认）</option><option value="true">自动避让</option></select></div></div>
     <div class="row"><div><div class="lbl">歌词与横幅字号缩放</div><div class="sub">歌词与歌曲横幅同比联动缩放</div></div><div class="ctl"><input type="range" id="lyrics_font_scale" min="0.80" max="2.50" step="0.05"/><span class="val" id="v_lyrics_font_scale"></span></div></div>
     <div class="row"><div><div class="lbl">滚动动画时长 (ms)</div></div><div class="ctl"><input type="range" id="lyrics_anim_ms" min="0" max="600" step="20"/><span class="val" id="v_lyrics_anim_ms"></span></div></div>
     <div class="row"><div><div class="lbl">歌词区域 X 坐标</div></div><div class="ctl"><input type="range" id="lyrics_x" min="1400" max="2900" step="10"/><span class="val" id="v_lyrics_x"></span></div></div>
@@ -116,7 +117,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
   </div>
 </div>
 <script>
-const checks=['enabled','reduced_motion','lyrics_enabled','lyrics_bilingual','lyrics_scroll','lyrics_show_prev','lyrics_banner'];
+const checks=['enabled','reduced_motion','lyrics_enabled','lyrics_bilingual','lyrics_scroll','lyrics_banner'];
 const ranges=['lyrics_font_scale','lyrics_anim_ms','lyrics_x','lyrics_y','police_font_scale','police_bg_alpha','police_x','police_y','npc_min_gain','pol_min_gain','hysteresis_ms'];
 function showTab(id,el){document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));document.getElementById('tab-'+id).classList.add('active');el.classList.add('active');}
 function fmt(id,v){if(id.endsWith('_scale'))return Number(v).toFixed(2)+'x';if(id.endsWith('_gain'))return Number(v).toFixed(3);if(id==='police_bg_alpha')return Math.round(Number(v)*100)+'%';return v;}
@@ -124,15 +125,17 @@ ranges.forEach(id=>{const el=document.getElementById(id);el.oninput=()=>{documen
 function msg(t,err){const el=document.getElementById('toast');el.style.color=err?'#f87171':'#34d399';el.textContent=t;}
 async function loadCfg(){
   const r=await fetch('/api/config',{cache:'no-store'});const c=await r.json();
-  document.getElementById('ver').textContent=c.version||'v0.10.1';
+  document.getElementById('ver').textContent=c.version||'v0.10.2';
   checks.forEach(id=>document.getElementById(id).checked=!!c[id]);
   document.getElementById('police_tactical').value=c.police_tactical?'true':'false';
+  document.getElementById('lyrics_show_prev').value=c.lyrics_show_prev?'true':'false';
+  document.getElementById('lyrics_hide_on_story').value=c.lyrics_hide_on_story?'true':'false';
   document.getElementById('npc_max_lines').value=String(c.npc_max_lines===undefined?1:c.npc_max_lines);
   document.getElementById('menu_combo').value=String(c.menu_combo===undefined?0:c.menu_combo);
   ranges.forEach(id=>{const el=document.getElementById(id);el.value=c[id];document.getElementById('v_'+id).textContent=fmt(id,c[id]);});
 }
 async function saveCfg(){
-  const body={police_tactical:document.getElementById('police_tactical').value==='true',npc_max_lines:Number(document.getElementById('npc_max_lines').value),menu_combo:Number(document.getElementById('menu_combo').value)};
+  const body={police_tactical:document.getElementById('police_tactical').value==='true',lyrics_show_prev:document.getElementById('lyrics_show_prev').value==='true',lyrics_hide_on_story:document.getElementById('lyrics_hide_on_story').value==='true',npc_max_lines:Number(document.getElementById('npc_max_lines').value),menu_combo:Number(document.getElementById('menu_combo').value)};
   checks.forEach(id=>body[id]=document.getElementById(id).checked);
   ranges.forEach(id=>body[id]=Number(document.getElementById(id).value));
   body.npc_keep_gain=Number((body.npc_min_gain*0.5).toFixed(3));

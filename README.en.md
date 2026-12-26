@@ -36,8 +36,8 @@ Plugin ELF versions and subtitle database versions are managed independently:
 
 | Scenario | Recommended File | Size | Notes |
 | :--- | :--- | :--- | :--- |
-| **First-time install** | `ViceHUD-Native-v0.10.1-PS5.zip` | ~68 MB | Full bundle: ELF + compressed 4-library index + guide |
-| **Upgrade from `v0.5.x–v0.10.0`** | `ViceHUD-Native.elf` | ~1.7 MB | **Drop-in ELF upgrade** — no need to re-upload the database |
+| **First-time install** | `ViceHUD-Native-v0.10.2-PS5.zip` | ~68 MB | Full bundle: ELF + compressed 4-library index + guide |
+| **Upgrade from `v0.5.x–v0.10.1`** | `ViceHUD-Native.elf` | ~1.7 MB | **Drop-in ELF upgrade** — no need to re-upload the database |
 | **Database only** | `ViceHUD-DB-2026.12.7.zip` | ~66 MB | Standalone index (`VHUD01LE` / `VHB1`, Veyra `2026.12.7`) |
 
 ### 2. Install & Run
@@ -47,7 +47,7 @@ Plugin ELF versions and subtitle database versions are managed independently:
    /data/vicehud/vicehud.vhi
    /data/vicehud/vicehud_banks.vhb
    ```
-2. **Load `ViceHUD-Native.elf`** via your preferred PS5 payload loader after entering GTA VI. A bottom toast **`ViceHUD Native v0.10.1 已启动`** confirms it is active.
+2. **Load `ViceHUD-Native.elf`** via your preferred PS5 payload loader after entering GTA VI. A bottom toast **`ViceHUD Native v0.10.2 已启动 · 触摸板向左滑打开设置`** confirms it is active.
 3. **Configure in-game**:
    - **Offline Gamepad Menu**: Single-finger **left swipe on the DualSense touchpad** (`L1/R1` switch tabs, `D-Pad` navigate/adjust, `Triangle` reset defaults, `Circle` or left swipe to save & close).
    - **Optional LAN Web UI**: Open `http://<PS5-LAN-IP>:10271/` from any phone or PC on the same network; changes hot-reload immediately and persist to `/data/vicehud/config.ini`.

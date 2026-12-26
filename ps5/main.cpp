@@ -758,7 +758,7 @@ public:
         uint8_t raw[8 * 16]{};
         if (!mem.read(mgr_ + 0x980, raw, sizeof(raw))) return;
         uint64_t best_sp = 0;
-        float best_gain = 0.08f;
+        float best_gain = 0.015f; // low threshold so phone-call / dialogue ducking never drops passenger lyrics
         int best_lane = -1;
         bool prev_still_in_slots = false;
         for (int i = 0; i < 8; ++i) {
@@ -793,9 +793,10 @@ public:
                 }
             }
         } else if (veh_station_ >= 0x10000000ULL) {
-            // 1.5s hysteresis: ignore single-tick AudioEngine mixer buffer-flip dips so passenger lyrics never flicker!
-            // (Leaving the car or turning radio off clears veh_station_ immediately in begin_tick().)
-            if (!prev_still_in_slots || (now - last_passenger_seen_ms_ > 1500ULL)) {
+            // Keep locked onto current passenger radio station while its slot stays active in RadioMgr+0x980
+            // (even when phone calls / story dialogue temporarily duck mixer gain near 0).
+            // Leaving the car or turning radio off clears veh_station_ immediately in begin_tick().
+            if (!prev_still_in_slots) {
                 veh_station_ = 0;
                 veh_ctrl_ = 0xffff;
                 last_logged_passenger_sp_ = 0;
@@ -1535,31 +1536,6 @@ class PoliceCardBridge {
         return out;
     }
 
-    int find_or_alloc_pool_slot(uint32_t track_id, size_t cue_idx, uint64_t now) {
-        for (int i = 0; i < 5; ++i) {
-            if (pool_[i].role >= 1 && pool_[i].track_id == track_id && pool_[i].cue_idx == cue_idx)
-                return i;
-        }
-        for (int i = 0; i < 5; ++i) {
-            if (pool_[i].role == -1) return i;
-        }
-        int best = 0;
-        uint64_t best_t = UINT64_MAX;
-        for (int i = 0; i < 5; ++i) {
-            if (pool_[i].role == 0 && pool_[i].free_after_ms < best_t) {
-                best_t = pool_[i].free_after_ms;
-                best = i;
-            }
-        }
-        if (best_t != UINT64_MAX) return best;
-        // Fallback: reuse first non-current slot
-        for (int i = 0; i < 5; ++i) {
-            if (pool_[i].role != 2) return i;
-        }
-        (void)now;
-        return 0;
-    }
-
     void poll_measured_heights() {
         if (!installed) return;
         bool need_reflow = false;
@@ -1797,7 +1773,7 @@ public:
         cur_master_vis_ = false;
         dirty_ = false;
         installed = true;
-        logf("PoliceCard v0.10.1 [%s]: Installed GFx Microkernel (%zu B) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
+        logf("PoliceCard v0.10.2 [%s]: Installed GFx Microkernel (%zu B) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
              g_gp->version_name,
              g_gp->card_stub_size,
              static_cast<unsigned long long>(kCardCaveAddr),
@@ -2100,14 +2076,15 @@ public:
         last_cur_idx_  = c_idx;
         last_nxt_idx_  = n_idx;
 
-        // Assign recycled slots for prev / cur / nxt (preserving existing slot identity for smooth glide!)
-        int slot_prev = show_prev     ? find_or_alloc_pool_slot(track_id, prev_c.cue_idx, now) : -1;
-        int slot_cur  = cur_c.active  ? find_or_alloc_pool_slot(track_id, cur_c.cue_idx, now)  : -1;
-        int slot_nxt  = nxt_c.active  ? find_or_alloc_pool_slot(track_id, nxt_c.cue_idx, now)  : -1;
-
-        // Avoid collisions if somehow two roles picked the same free slot
-        if (slot_cur >= 0 && slot_cur == slot_prev) slot_prev = -1;
-        if (slot_nxt >= 0 && (slot_nxt == slot_cur || slot_nxt == slot_prev)) slot_nxt = -1;
+        // Assign distinct recycled slots for prev / cur / nxt (Pass 1 preserves existing cues; Pass 2 reserves fresh slots)
+        LyricSlotAssignment sa = assign_lyric_pool_slots(
+            pool_.data(), track_id,
+            show_prev,    prev_c.cue_idx,
+            cur_c.active, cur_c.cue_idx,
+            nxt_c.active, nxt_c.cue_idx);
+        int slot_prev = sa.prev;
+        int slot_cur  = sa.cur;
+        int slot_nxt  = sa.nxt;
 
         // Any previously active slot not in {prev, cur, nxt} glides out cleanly at top
         for (int p = 0; p < 5; ++p) {
@@ -2436,7 +2413,7 @@ public:
         }
 
         // 2. Header + 4 Tab Pills (text slot 10 — compact HTML ~345 B << 448 B cap, zero clipping!)
-        std::string hdr = "<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#38BDF8\"><b>ViceHUD Native v0.10.1</b></font>"
+        std::string hdr = "<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#38BDF8\"><b>ViceHUD Native v0.10.2</b></font>"
                           "<font face=\"$font0\" size=\"24\" color=\"#94A3B8\">  ·  离线设置 (" +
                           std::to_string(ms.row + 1) + "/" + std::to_string(ms.total_rows) + ")";
         if (ms.items_above > 0) hdr += " ↑" + std::to_string(ms.items_above);
@@ -2672,7 +2649,7 @@ public:
 
         last_suppress_mask_ = 0;
         installed = true;
-        logf("PadBridge v0.10.1 [%s]: Installed scePadReadState hook (%zu B) @ 0x%llx -> MBOX 0x%llx (orig=0x%llx)",
+        logf("PadBridge v0.10.2 [%s]: Installed scePadReadState hook (%zu B) @ 0x%llx -> MBOX 0x%llx (orig=0x%llx)",
              g_gp->version_name, g_gp->pad_stub_size,
              static_cast<unsigned long long>(kPadCaveAddr),
              static_cast<unsigned long long>(kPadMboxAddr),
@@ -3089,21 +3066,22 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         logf("Failed to install bottom subtitle stub on PID %d; will retry later", static_cast<int>(pid));
         return;
     }
-    const bool has_leonida = (access("/data/leonida", F_OK) == 0);
+    const bool has_leonida = (access("/data/leonida", F_OK) == 0) &&
+                             (std::strcmp(g_gp->version_name, "01.002.001") == 0);
     const uint64_t session_start_ms = mono_ms();
     uint64_t leonida_seen_ms = 0;
     auto can_install_card = [&](uint64_t now) -> bool {
-        if (!has_leonida) return true;
         uint64_t cur_acq = 0;
         if (!mem.get(kAddrAcqSlot, cur_acq) || cur_acq < 0x400000ULL) return false;
         if (cur_acq == kCardCaveAddr) return true; // already ours (hot-upgrade / re-run)
         if (cur_acq == kAddrAcqOrig) {
-            // Still original game fn ptr: give LeonidaLoader up to 20s to hook first so we chain behind it
+            if (!has_leonida) return true;
+            // Still original game fn ptr on 01.002.001 with /data/leonida: give LeonidaLoader up to 20s to hook first
             if (now - session_start_ms < 20000ULL) return false;
             logf("PoliceCard: LeonidaLoader wait timed out (20s), installing standalone");
             return true;
         }
-        // LeonidaLoader (or another chainable mod) has hooked [0x0a6caff0]: wait 1.5s for stability then chain!
+        // LeonidaLoader (or another chainable mod) has hooked OnAcquire: wait 1.5s for stability then chain!
         if (leonida_seen_ms == 0) {
             leonida_seen_ms = now;
             logf("PoliceCard: Detected upstream OnAcquire hook 0x%llx, settling 1.5s before chaining",
@@ -3142,7 +3120,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         bridge.uninstall();
         return;
     }
-    logf("Attached v0.10.1 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s leonida_dir=%d",
+    logf("Attached v0.10.2 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s leonida_dir=%d",
          g_gp->version_name,
          static_cast<int>(pid), static_cast<unsigned long long>(pool_base),
          pool_cnt, pool_stride, static_cast<unsigned long long>(bank_pool),
@@ -3150,6 +3128,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
          cfg.police_tactical ? "tactical" : "basic", has_leonida ? 1 : 0);
 
     bool startup_toast_sent = false;
+    uint64_t last_story_visible_ms = 0;
     std::array<uint64_t, 256> ctrl_audio_active_ms{};
     uint32_t seen_cfg_gen = g_cfg_gen.load(std::memory_order_acquire);
     time_t last_cfg_mtime = 0;
@@ -3340,7 +3319,22 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         if (!paused && hud_ready != 0) {
             if (!startup_toast_sent) {
                 startup_toast_sent = true;
-                bridge.submit(std::string("~HC_0x") + kColorDispatch + "~ViceHUD Native v0.10.1~s~ 已启动", 2500);
+                std::string toast = std::string("~HC_0x") + kColorDispatch + "~ViceHUD Native v0.10.2~s~ 已启动";
+                if (cfg.menu_combo >= 0 && cfg.menu_combo <= 4) {
+                    toast += " · ";
+                    toast += vicehud_menu::NativeMenuController::combo_label(cfg.menu_combo);
+                    toast += "打开设置";
+                }
+                uint32_t tid = bridge.submit(toast, 3000);
+                if (tid) {
+                    // Track toast as own_id so inspect_sub_mgr does NOT misclassify it as story_visible!
+                    own_id = tid;
+                    own_prio = -1;
+                    own_lines = {toast};
+                    own_text = toast;
+                    own_shown_ms = now;
+                    own_expire_ms = now + 3000ULL;
+                }
             }
             if (!card.installed && now - last_card_retry_ms >= 1000) {
                 last_card_retry_ms = now;
@@ -3398,10 +3392,10 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             own_text.clear();
         }
 
-        // Hide left card cleanly on pause / map / menu / HUD hidden
+        // Hide left card & lyrics cleanly on pause / map / menu / HUD hidden
         bool hide_card = (paused || hud_ready == 0);
 
-        if (paused || (sm.ok && sm.story_visible)) {
+        if (paused) {
             if (own_id) {
                 bridge.withdraw(own_id);
                 own_id = 0;
@@ -3409,12 +3403,23 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 own_lines.clear();
                 own_text.clear();
             }
-            if (sm.ok && sm.story_visible) {
-                card.fade_out_lyrics(260u, now);
-            }
             card.sync(now, hide_card);
             usleep(40000);
             continue;
+        }
+
+        // Story subtitle visible: immediately yield bottom native subtitle bar (never overwrite story lines!),
+        // while keeping WavePool scan, left police card, and right lyrics alive (unless lyrics_hide_on_story=true).
+        const bool story_active = (sm.ok && sm.story_visible);
+        if (story_active) {
+            last_story_visible_ms = now;
+            if (own_id) {
+                bridge.withdraw(own_id);
+                own_id = 0;
+                own_prio = 9;
+                own_lines.clear();
+                own_text.clear();
+            }
         }
 
         size_t mask_bytes = (pool_cnt + 7) / 8;
@@ -3546,7 +3551,11 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         }
 
         // ---- Right-Side Native 4K GFx Continuous Scrolling Bilingual Lyrics + Song Banner ----
-        if (card.installed && cfg.lyrics_enabled) {
+        const bool hide_lyrics_for_story =
+            cfg.lyrics_hide_on_story && last_story_visible_ms != 0 && (now - last_story_visible_ms < 2500ULL);
+        if (card.installed && cfg.lyrics_enabled && hide_lyrics_for_story) {
+            card.fade_out_lyrics(260u, now);
+        } else if (card.installed && cfg.lyrics_enabled) {
             std::shared_ptr<const Track> song_tr;
             StationProbeDiag diag{};
             ActiveSong song = radio_mon.detect_active_song(mem, audio_engine, ae_routes, have_routes,
@@ -3884,7 +3893,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                                  now < own_expire_ms && (now - own_shown_ms) < min_dwell_ms &&
                                  (own_lines.empty() || std::find(lines.begin(), lines.end(), own_lines[0]) == lines.end()));
 
-        if (!desired.empty() && desired != own_text && !is_subset_of_current && !hold_higher_prio && !hold_min_dwell) {
+        if (!story_active && !desired.empty() && desired != own_text && !is_subset_of_current && !hold_higher_prio && !hold_min_dwell) {
             uint32_t submit_dur = desired_rem + 500u;
             if (primary && primary->prio == 0 && submit_dur < 2800u) submit_dur = 2800u; // fallback dispatch hold
             if (own_id) bridge.withdraw(own_id);
@@ -3911,7 +3920,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
 
         if (now - last_stat_ms >= 30000) {
             last_stat_ms = now;
-            logf("Heartbeat v0.10.1 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
+            logf("Heartbeat v0.10.2 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
                  g_gp->version_name,
                  static_cast<int>(pid), card.installed ? 1 : 0, pad.installed ? 1 : 0, bank_cache.size(),
                  static_cast<unsigned long long>(total_shown_sub),
@@ -3968,7 +3977,7 @@ int main() {
     }
 
     g_log = fopen(kLogPath, "wb");
-    logf("ViceHUD Native PS5 v0.10.1 starting (pid=%d, multi-title PPSA* + dual-build 01.002.001 + 01.003.001 standalone payload)", static_cast<int>(my_pid));
+    logf("ViceHUD Native PS5 v0.10.2 starting (pid=%d, multi-title PPSA* + dual-build 01.002.001 + 01.003.001 standalone payload)", static_cast<int>(my_pid));
 
     ViceConfig cfg;
     if (cfg.load(kConfigPath)) {
@@ -4031,7 +4040,7 @@ int main() {
     }
 
     web_srv.stop();
-    logf("ViceHUD Native PS5 v0.10.1 stopped cleanly");
+    logf("ViceHUD Native PS5 v0.10.2 stopped cleanly");
     if (g_log) fclose(g_log);
     {
         FILE* pf = fopen(kPidPath, "rb");

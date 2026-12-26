@@ -84,7 +84,7 @@ class NativeMenuController {
     static int tab_row_count(int t) {
         switch (t) {
             case 0: return 3; // 通用
-            case 1: return 9; // 滚动歌词
+            case 1: return 10; // 滚动歌词
             case 2: return 5; // 警务面板
             case 3: return 4; // NPC与灵敏度
             default: return 3;
@@ -125,12 +125,13 @@ class NativeMenuController {
                 case 0: return {"启用右侧歌词", "支持车载电台、耳机电台与副驾驶听歌", cfg.lyrics_enabled ? "开启" : "关闭"};
                 case 1: return {"中英双语显示", "关闭后仅显示中文歌词", cfg.lyrics_bilingual ? "开启" : "关闭"};
                 case 2: return {"连续滚动动画", "开启为平滑缓动滚动，关闭为柔和切句", cfg.lyrics_scroll ? "开启" : "关闭"};
-                case 3: return {"显示上一句", "关闭后仅保留当前句与下一句的清爽双排", cfg.lyrics_show_prev ? "开启" : "关闭"};
+                case 3: return {"歌词排数模式", "三排显示上/当前/下一句；双排仅显示当前与下一句", cfg.lyrics_show_prev ? "三排 (含上一句)" : "双排 (当前+下一句)"};
                 case 4: return {"切歌信息横幅", "切歌时渐入显示歌名、歌手与原生电台名", cfg.lyrics_banner ? "开启" : "关闭"};
-                case 5: return {"歌词与横幅字号", "右侧歌词与歌曲横幅同比联动缩放", fmt_f("%.2fx", cfg.lyrics_font_scale)};
-                case 6: return {"滚动动画时长", "切句平滑缓动耗时 (毫秒)", fmt_u("%u ms", cfg.lyrics_anim_ms)};
-                case 7: return {"歌词区域 X 坐标", "4K 舞台横向坐标，右侧预览同步移动", fmt_f("%.0f", cfg.lyrics_x)};
-                case 8: return {"歌词区域 Y 坐标", "4K 舞台纵向坐标，右侧预览同步移动", fmt_f("%.0f", cfg.lyrics_y)};
+                case 5: return {"剧情对白时歌词", "保持显示可避免接电话/车内聊天时歌词闪烁；自动避让带 2.5s 防抖", cfg.lyrics_hide_on_story ? "自动避让" : "保持显示"};
+                case 6: return {"歌词与横幅字号", "右侧歌词与歌曲横幅同比联动缩放", fmt_f("%.2fx", cfg.lyrics_font_scale)};
+                case 7: return {"滚动动画时长", "切句平滑缓动耗时 (毫秒)", fmt_u("%u ms", cfg.lyrics_anim_ms)};
+                case 8: return {"歌词区域 X 坐标", "4K 舞台横向坐标，右侧预览同步移动", fmt_f("%.0f", cfg.lyrics_x)};
+                case 9: return {"歌词区域 Y 坐标", "4K 舞台纵向坐标，右侧预览同步移动", fmt_f("%.0f", cfg.lyrics_y)};
                 default: break;
             }
         }
@@ -169,14 +170,15 @@ class NativeMenuController {
                 case 2: cfg.lyrics_scroll = !cfg.lyrics_scroll; return true;
                 case 3: cfg.lyrics_show_prev = !cfg.lyrics_show_prev; return true;
                 case 4: cfg.lyrics_banner = !cfg.lyrics_banner; return true;
-                case 5: cfg.lyrics_font_scale = std::round((cfg.lyrics_font_scale + dir * 0.05f) * 20.0f) / 20.0f; cfg.clamp_all(); return true;
-                case 6: {
+                case 5: cfg.lyrics_hide_on_story = !cfg.lyrics_hide_on_story; return true;
+                case 6: cfg.lyrics_font_scale = std::round((cfg.lyrics_font_scale + dir * 0.05f) * 20.0f) / 20.0f; cfg.clamp_all(); return true;
+                case 7: {
                     int v = static_cast<int>(cfg.lyrics_anim_ms) + dir * 20;
                     cfg.lyrics_anim_ms = static_cast<uint32_t>(std::clamp(v, 0, 600));
                     return true;
                 }
-                case 7: cfg.lyrics_x = std::clamp(cfg.lyrics_x + dir * 20.0f, 1400.0f, 2900.0f); return true;
-                case 8: cfg.lyrics_y = std::clamp(cfg.lyrics_y + dir * 20.0f, 200.0f, 1500.0f); return true;
+                case 8: cfg.lyrics_x = std::clamp(cfg.lyrics_x + dir * 20.0f, 1400.0f, 2900.0f); return true;
+                case 9: cfg.lyrics_y = std::clamp(cfg.lyrics_y + dir * 20.0f, 200.0f, 1500.0f); return true;
                 default: break;
             }
         } else if (t == 2) {
@@ -276,6 +278,7 @@ public:
         uint32_t suppress_mask = 0;
     };
 
+    static const char* combo_label(int mode) { return combo_name(mode); }
     bool is_open() const { return open_; }
 
     void force_close(uint64_t now) {
