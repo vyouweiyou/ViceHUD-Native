@@ -1,9 +1,9 @@
-// ViceHUD Native v0.9.0 — Standalone Offline PS5 C++20 Full 4-Library Subtitle Payload for GTA VI (PPSA38500)
+// ViceHUD Native v0.10.0 — Standalone Offline PS5 C++20 Full 4-Library Subtitle Payload for GTA VI (PPSA38500)
 // Zero PC, Zero Network, Zero ps5debug required at runtime.
-// v0.9.0:
-//   - Dual-Version Auto-Detection: supports BOTH GTA VI 01.002.001 AND 01.003.001 automatically in a single ELF!
-//   - Built-in LAN HTTP Settings Web UI (port 10271) + config.ini mtime auto hot-reload + proportional font/card scaling
-//   - Includes all v0.7.4/v0.8.0 features & fixes (scrolling lyrics, tactical police HUD, 141-station ctrl fix, NPC arbitration, Freeze Guard).
+// v0.10.0:
+//   - In-Game Native 4K GFx Gamepad Settings Menu (DualSense Touchpad 4-way swipe, default Left + L1+R1+Down; 500ms watchdog)
+//   - Menu UX: compact Tab pills, uniform row spacing, scrollbar + dimmed peek row, PS color keycaps, live left/right preview
+//   - Passenger-Seat Radio Fix: RadioMgr+0x980 active lane resolver + 1.5s mixer hysteresis (zero flicker across audio dips)
 
 #include <sys/types.h>
 #include <sys/sysctl.h>
@@ -39,6 +39,7 @@
 #include "track_metadata.h"
 #include "vice_config.h"
 #include "web_settings.h"
+#include "native_menu.h"
 
 extern "C" int sceKernelGetAppInfo(int pid, void* info);
 
@@ -81,13 +82,19 @@ constexpr uint32_t kBankStride = 0x870u;
 #define kAddrTextStoreStrd (g_gp->text_store_stride)
 #define kAddrTextStoreCnt  (g_gp->text_store_count)
 #define kAddrTextStoreBmp  (g_gp->text_store_bitmap)
+#define kAddrPadCallSite   (g_gp->pad_call_site)
+#define kAddrPadPlt        (g_gp->pad_plt)
+#define kPadCaveAddr       (g_gp->cave_sub + VH_PAD_STUB_OFFSET)
+#define kPadMboxAddr       (g_gp->card_mbox_addr + VH_PAD_MBOX_OFFSET)
 
 constexpr uint8_t kOrigPlayerPedPrologue[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
 #define kOrigHookCall  (g_gp->orig_hook_call)
 #define kOrigCaveA12   (g_gp->orig_cave_sub)
 #define kOrigCaveB04   (g_gp->orig_cave_card)
+#define kOrigPadCall   (g_gp->orig_pad_call)
 #define kSubStubBytes  (g_gp->sub_stub_bytes)
 #define kCardStubBytes (g_gp->card_stub_bytes)
+#define kPadStubBytes  (g_gp->pad_stub_bytes)
 
 constexpr const char* kVhiPath   = "/data/vicehud/vicehud.vhi";
 constexpr const char* kVhbPath   = "/data/vicehud/vicehud_banks.vhb";
@@ -536,6 +543,8 @@ class RadioMonitor {
     uint16_t tuned_ctrl_ = 0xffff;
     uint16_t veh_ctrl_ = 0xffff;
     uint8_t radio_on_ = 0;
+    uint64_t last_logged_passenger_sp_ = 0;
+    uint64_t last_passenger_seen_ms_ = 0;
     std::array<uint64_t, 256> ctrl_to_station_{};
     std::vector<uint64_t> stations_;
 
@@ -671,14 +680,12 @@ public:
         if (tuned_ >= 0x10000000ULL) {
             mem.get(tuned_ + 8, tuned_ctrl_);
         }
-        veh_station_ = 0;
-        veh_ctrl_ = 0xffff;
-        if (vehicle_ >= 0x10000000ULL) {
-            uint64_t vs = 0;
-            if (mem.get(vehicle_ + 0x1c0, vs) && vs >= 0x10000000ULL) {
-                veh_station_ = vs;
-                mem.get(veh_station_ + 8, veh_ctrl_);
-            }
+        // Clear passenger-seat station whenever player is driving/tuned, on foot, or car radio is off
+        if (tuned_ >= 0x10000000ULL || vehicle_ < 0x10000000ULL || radio_on_ == 0) {
+            veh_station_ = 0;
+            veh_ctrl_ = 0xffff;
+            last_logged_passenger_sp_ = 0;
+            last_passenger_seen_ms_ = 0;
         }
         if (m != mgr_ || cnt != count_) {
             mgr_ = m;
@@ -702,6 +709,62 @@ public:
 
     uint64_t tuned_station() const { return tuned_; }
     uint8_t radio_on() const { return radio_on_; }
+    bool needs_passenger_resolve() const {
+        return mgr_ != 0 && tuned_ < 0x10000000ULL && vehicle_ >= 0x10000000ULL && radio_on_ != 0;
+    }
+    void resolve_passenger_station(const GameMem& mem, const float lane_out[8], uint64_t now) {
+        if (!needs_passenger_resolve()) return;
+        // Live-verified on PS5 (01.002.001 + 01.003.001):
+        // RadioMgr + 0x980 holds 8 active streaming slots: { RadioStation* sp; int32_t lane; uint32_t pad; }[8].
+        // When sitting in the passenger seat (tuned_==0, vehicle_!=0, radio_on_==1), silent pre-cached lanes have
+        // mixer gain 0.0 while the car's live audible radio lane has gain ~0.25-0.45+.
+        uint8_t raw[8 * 16]{};
+        if (!mem.read(mgr_ + 0x980, raw, sizeof(raw))) return;
+        uint64_t best_sp = 0;
+        float best_gain = 0.08f;
+        int best_lane = -1;
+        bool prev_still_in_slots = false;
+        for (int i = 0; i < 8; ++i) {
+            uint64_t sp = 0;
+            int32_t lane = -1;
+            std::memcpy(&sp, raw + i * 16, 8);
+            std::memcpy(&lane, raw + i * 16 + 8, 4);
+            if (sp < 0x10000000ULL || lane < 0 || lane >= 8) continue;
+            if (sp == veh_station_) prev_still_in_slots = true;
+            float g = lane_out[lane];
+            if (g >= best_gain) {
+                best_gain = g;
+                best_sp = sp;
+                best_lane = lane;
+            }
+        }
+        if (best_sp >= 0x10000000ULL) {
+            uint16_t ctrl = 0xffff;
+            if (mem.get(best_sp + 8, ctrl) && ctrl < 256u) {
+                veh_station_ = best_sp;
+                veh_ctrl_ = ctrl;
+                last_passenger_seen_ms_ = now;
+                if (best_sp != last_logged_passenger_sp_) {
+                    last_logged_passenger_sp_ = best_sp;
+                    uint64_t asset = 0;
+                    uint32_t st_hash = 0;
+                    if (mem.get(best_sp + 0x368, asset) && asset >= 0x10000000ULL) {
+                        mem.get(asset + 8, st_hash);
+                    }
+                    logf("RADIO PASSENGER lane=%d gain=%.3f st=0x%08x ctrl=%u",
+                         best_lane, best_gain, st_hash, static_cast<unsigned>(ctrl));
+                }
+            }
+        } else if (veh_station_ >= 0x10000000ULL) {
+            // 1.5s hysteresis: ignore single-tick AudioEngine mixer buffer-flip dips so passenger lyrics never flicker!
+            // (Leaving the car or turning radio off clears veh_station_ immediately in begin_tick().)
+            if (!prev_still_in_slots || (now - last_passenger_seen_ms_ > 1500ULL)) {
+                veh_station_ = 0;
+                veh_ctrl_ = 0xffff;
+                last_logged_passenger_sp_ = 0;
+            }
+        }
+    }
     uint64_t station_for_ctrl(uint16_t ctrl) const {
         return (ctrl < ctrl_to_station_.size()) ? ctrl_to_station_[ctrl] : 0ULL;
     }
@@ -1053,6 +1116,8 @@ public:
         else if (out.gain_radio > 0.0f) out.primary_bus = "Radio";
         return out;
     }
+
+    const float* radio_lane_gains() const { return radio_lane_out_; }
 };
 
 // ---- Native 4K HDR GFx Tactical Police Radio Card Bridge (CAVE_B04 + CAVE_A13 + OnAcquire chain) ----
@@ -1295,6 +1360,10 @@ class PoliceCardBridge {
     bool banner_visible_ = false;
     bool banner_interlude_mode_ = false;
     uint64_t banner_hide_at_ms_ = 0;
+
+    // In-game native GFx settings menu state (reuses existing 12 text + 8 rect slots, 0 B added to card_stub.c)
+    bool menu_mode_ = false;
+    std::array<std::string, VH_MAX_TEXTS> menu_last_html_{};
 
     uint64_t find_hud() const {
         uint64_t lst = 0;
@@ -1691,7 +1760,7 @@ public:
         cur_master_vis_ = false;
         dirty_ = false;
         installed = true;
-        logf("PoliceCard v0.9.0 [%s]: Installed GFx Microkernel (%zu B) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
+        logf("PoliceCard v0.10.0 [%s]: Installed GFx Microkernel (%zu B) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
              g_gp->version_name,
              g_gp->card_stub_size,
              static_cast<unsigned long long>(kCardCaveAddr),
@@ -2093,7 +2162,7 @@ public:
     }
 
     void sync(uint64_t now, bool hide_now) {
-        if (!installed) return;
+        if (!installed || menu_mode_) return;
 
         // Read back Scaleform textHeight for newly measured slots (zero IPC once settled)
         poll_measured_heights();
@@ -2248,6 +2317,366 @@ public:
         mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
         cur_master_vis_ = true;
         dirty_ = false;
+    }
+
+    bool is_menu_mode() const { return menu_mode_; }
+
+    void enter_menu_mode() {
+        if (!installed || menu_mode_) return;
+        menu_mode_ = true;
+        for (auto& s : menu_last_html_) s.clear();
+        // Detach rects 1,2,4,5,6,7 from text slots 1,2,9 so menu can drive them directly as standalone rects
+        // (Keep slot 0 owning rect 0 + rect 3 for the live Left Police Card preview!)
+        shadow_mb_.texts[1].bg_rect_idx = -1; shadow_mb_.texts[1].bar_rect_idx = -1;
+        shadow_mb_.texts[2].bg_rect_idx = -1; shadow_mb_.texts[2].bar_rect_idx = -1;
+        shadow_mb_.texts[kTacticalSlot].bg_rect_idx = -1; shadow_mb_.texts[kTacticalSlot].bar_rect_idx = -1;
+        for (int r : {1, 2, 4, 5, 6, 7}) {
+            shadow_mb_.rects[r].flags = 0;
+        }
+        // Clear unused lyric slots 6..7
+        shadow_mb_.texts[6].flags = 0;
+        shadow_mb_.texts[7].flags = 0;
+    }
+
+    void render_menu_frame(const vicehud_menu::MenuRenderState& ms) {
+        if (!installed || !menu_mode_) return;
+
+        // 0. Sync lyric_clip viewport immediately so right-side preview tracks live X/Y/scale!
+        float clip_h = std::clamp(kClipH * std::max(1.0f, cfg_.lyrics_font_scale * 0.85f), kClipH, 1100.0f);
+        if (std::fabs(shadow_mb_.clip_x - cfg_.lyrics_x) > 0.5f ||
+            std::fabs(shadow_mb_.clip_y - cfg_.lyrics_y) > 0.5f ||
+            std::fabs(shadow_mb_.clip_h - clip_h) > 0.5f) {
+            shadow_mb_.clip_x = cfg_.lyrics_x;
+            shadow_mb_.clip_y = cfg_.lyrics_y;
+            shadow_mb_.clip_h = clip_h;
+            shadow_mb_.clip_seq = shadow_mb_.clip_seq + 1u;
+        }
+
+        auto set_rect = [&](int idx, uint32_t rgb, float x, float y, float w, float h, float a) {
+            auto& r = shadow_mb_.rects[idx];
+            r.flags = VH_RF_VISIBLE;
+            r.rgb = rgb;
+            r.x = x; r.y = y; r.w = w; r.h = h;
+            r.alpha = a;
+            r.anim_dur_ms = 0;
+            r.anim_seq++;
+        };
+        auto set_txt = [&](int idx, const std::string& html, float x, float y, float w, float a, uint32_t extra_flags) {
+            auto& s = shadow_mb_.texts[idx];
+            if (html != menu_last_html_[idx]) {
+                copy_cstr(s.html, sizeof(s.html), html);
+                s.html_seq++;
+                menu_last_html_[idx] = html;
+            }
+            s.flags = VH_TF_VISIBLE | extra_flags;
+            s.x = x; s.y = y; s.w = w;
+            s.alpha = a;
+            s.anim_dur_ms = 0;
+            s.anim_seq++;
+        };
+
+        // 1. Center Native 4K Menu Card (x=1140..2460, clear of left police card & right lyrics!)
+        constexpr float kMx = 1140.0f;
+        constexpr float kMy = 470.0f;
+        constexpr float kMw = 1320.0f;
+        constexpr float kMh = 990.0f;
+        set_rect(1, 0x090D16u, kMx, kMy, kMw, kMh, 0.90f);                // Obsidian card backdrop
+        set_rect(2, 0x111827u, kMx, kMy, kMw, 140.0f, 0.96f);             // Top header band
+        set_rect(4, 0x38BDF8u, kMx, kMy, kMw, 5.0f, 0.98f);               // Top cyan neon stripe
+        set_rect(5, 0x0F172Au, kMx, kMy + 846.0f, kMw, 144.0f, 0.95f);    // Bottom footer band
+        set_rect(7, 0x334155u, kMx, kMy + 844.0f, kMw, 2.0f, 0.85f);      // Footer divider
+
+        // Right-edge proportional Scrollbar Thumb (rect 6) when tab has more rows than 1 screen!
+        if (ms.total_rows > vicehud_menu::kVisibleRows) {
+            constexpr float kTrackY = kMy + 162.0f;
+            constexpr float kTrackH = 660.0f;
+            float thumb_h = kTrackH * static_cast<float>(vicehud_menu::kVisibleRows) / static_cast<float>(ms.total_rows);
+            float max_scroll = static_cast<float>(ms.total_rows - vicehud_menu::kVisibleRows);
+            float thumb_y = kTrackY + (kTrackH - thumb_h) * (static_cast<float>(ms.scroll) / max_scroll);
+            set_rect(6, 0x38BDF8u, kMx + kMw - 20.0f, thumb_y, 6.0f, thumb_h, 0.85f);
+        } else {
+            shadow_mb_.rects[6].flags = 0;
+        }
+
+        // 2. Header + 4 Tab Pills (text slot 10 — compact HTML ~345 B << 448 B cap, zero clipping!)
+        std::string hdr = "<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#38BDF8\"><b>ViceHUD Native v0.10.0</b></font>"
+                          "<font face=\"$font0\" size=\"24\" color=\"#94A3B8\">  ·  离线设置 (" +
+                          std::to_string(ms.row + 1) + "/" + std::to_string(ms.total_rows) + ")";
+        if (ms.items_above > 0) hdr += " ↑" + std::to_string(ms.items_above);
+        if (ms.items_below > 0) hdr += " ↓" + std::to_string(ms.items_below);
+        hdr += "</font><br/><font face=\"$font0\" size=\"26\" color=\"#64748B\">";
+        for (int t = 0; t < vicehud_menu::kTabCount; ++t) {
+            if (t > 0) hdr += "   ";
+            if (t == ms.tab) {
+                hdr += "<font face=\"$font1\" size=\"28\" color=\"#FFFFFF\"><b>[" + std::string(ms.tab_names[t]) + "]</b></font>";
+            } else {
+                hdr += ms.tab_names[t];
+            }
+        }
+        hdr += "</font></p>";
+        set_txt(10, hdr, kMx + 36.0f, kMy + 18.0f, kMw - 72.0f, 1.0f, 0u);
+
+        // 3. Menu Rows (6 uniform-spaced rows across 3 root text slots: 1, 2, 11 + dimmed 7th peek row if scrollable!)
+        const int row_slots[3] = {1, 2, 11};
+        for (int blk = 0; blk < 3; ++blk) {
+            int r0 = blk * 2;
+            if (r0 >= ms.visible_count) {
+                shadow_mb_.texts[row_slots[blk]].flags = 0;
+                continue;
+            }
+            std::string body = "<p align=\"left\"><font face=\"$font0\">";
+            for (int k = 0; k < 2 && (r0 + k) < ms.visible_count; ++k) {
+                int idx = r0 + k;
+                bool sel = (ms.scroll + idx == ms.row);
+                if (k > 0) body += "<br/><br/>";
+                if (sel) {
+                    body += "<font face=\"$font1\" size=\"33\" color=\"#38BDF8\"><b>&gt; " +
+                            html_escape(ms.rows[idx].label) + "</b></font>    "
+                            "<font face=\"$font1\" size=\"33\" color=\"#F472B6\"><b>&lt; " +
+                            html_escape(ms.rows[idx].value) + " &gt;</b></font>";
+                } else {
+                    body += "<font size=\"30\" color=\"#CBD5E1\">   " +
+                            html_escape(ms.rows[idx].label) + "</font>    "
+                            "<font size=\"29\" color=\"#94A3B8\">" +
+                            html_escape(ms.rows[idx].value) + "</font>";
+                }
+            }
+            // Game-dev scroll affordance: peek the next off-screen item dimmed at the bottom edge!
+            if (blk == 2 && ms.has_peek_next) {
+                body += "<br/><br/><font size=\"25\" color=\"#475569\">   " +
+                        html_escape(ms.peek_next.label) + "    " +
+                        html_escape(ms.peek_next.value) + "    (↓ 还有" +
+                        std::to_string(ms.items_below) + "项)</font>";
+            }
+            body += "</font></p>";
+            set_txt(row_slots[blk], body, kMx + 40.0f, kMy + 168.0f + static_cast<float>(blk) * 184.0f, kMw - 92.0f, 1.0f, 0u);
+        }
+
+        // 4. Footer Description + PlayStation Color-Coded Keycaps (text slot 9, 100% PS5-verified glyphs, <= 424 B < 448 B!)
+        std::string ftr = "<p align=\"left\"><font face=\"$font0\">";
+        if (!ms.toast.empty()) {
+            ftr += "<font face=\"$font1\" size=\"25\" color=\"#34D399\">" + html_escape(ms.toast) + "</font>";
+        } else {
+            ftr += "<font size=\"25\" color=\"#E2E8F0\">" + html_escape(ms.selected_desc) + "</font>";
+        }
+        ftr += "<br/><font size=\"23\" color=\"#94A3B8\">"
+               "<font color=\"#F8FAFC\">[L1/R1]</font> 切页 · "
+               "<font color=\"#38BDF8\">↑↓</font> 选择 · "
+               "<font color=\"#38BDF8\">←→</font> 调节 · "
+               "<font color=\"#34D399\">[三角]</font> 还原 · "
+               "<font color=\"#F87171\">[圆圈]</font> 保存退出</font></font></p>";
+        set_txt(kTacticalSlot, ftr, kMx + 36.0f, kMy + 864.0f, kMw - 72.0f, 1.0f, 0u);
+
+        // 5. Left Live Preview (Police Card slot 0, owning rect 0 + rect 3)
+        if (cfg_.enabled) {
+            int pol_sz = scale_sz(29, cfg_.police_font_scale);
+            const char* tag_col = cfg_.police_tactical ? "#38BDF8" : "#93C5FD";
+            const char* sample = cfg_.police_tactical
+                ? "2-L-4 收到，空中单位已就位，前往华盛顿海滩拦截。"
+                : "2-L-4 收到，正在前往华盛顿海滩拦截。";
+            std::string phtml = "<p align=\"left\"><font face=\"$font1\" size=\"" + std::to_string(pol_sz) +
+                                "\" color=\"" + tag_col + "\"><b>警频：</b></font>"
+                                "<font face=\"$font0\" size=\"" + std::to_string(pol_sz) +
+                                "\" color=\"#FFFFFF\">" + sample + "</font></p>";
+            auto& ps = shadow_mb_.texts[0];
+            ps.bg_rect_idx = 0;
+            ps.bar_rect_idx = 3;
+            ps.bg_alpha = cfg_.police_bg_alpha;
+            ps.bar_alpha = 0.94f;
+            ps.bar_rgb = cfg_.police_tactical ? 0x06B6D4u : 0x38BDF8u;
+            set_txt(0, phtml, cfg_.police_x, cfg_.police_y, police_strip_w(), 1.0f, VH_TF_HUG_STRIP);
+        } else {
+            shadow_mb_.texts[0].flags = 0;
+        }
+
+        // 6. Right Live Preview (Scrolling Lyrics slots 3..5 + Song Banner slot 8)
+        if (cfg_.enabled && cfg_.lyrics_enabled) {
+            const float ls = cfg_.lyrics_font_scale;
+            if (cfg_.lyrics_banner) {
+                int t_sz = scale_sz(26, ls), s_sz = scale_sz(20, ls);
+                std::string bhtml = "<p align=\"right\"><font face=\"$font1\" size=\"" + std::to_string(t_sz) +
+                                    "\" color=\"#FFFFFF\"><b>Blinding Lights</b></font><br/>"
+                                    "<font face=\"$font0\" size=\"" + std::to_string(s_sz) +
+                                    "\" color=\"#CBD5E1\">THE WEEKND  <font color=\"#38BDF8\">·</font>  "
+                                    "<font color=\"#38BDF8\">闪电 FM</font></font></p>";
+                set_txt(VH_BANNER_SLOT, bhtml, cfg_.lyrics_x, cfg_.lyrics_y - 88.0f * std::min(ls, 1.8f), kLyrW, 0.94f, VH_TF_SHADOW);
+            } else {
+                shadow_mb_.texts[VH_BANNER_SLOT].flags = 0;
+            }
+            const int p_zh = scale_sz(27, ls), p_en = scale_sz(20, ls);
+            const int c_zh = scale_sz(35, ls), c_en = scale_sz(26, ls);
+            const int n_zh = scale_sz(30, ls), n_en = scale_sz(22, ls);
+            float y_cur = lyric_anchor_y();
+            std::string cur_en = cfg_.lyrics_bilingual ? "I said, ooh, I'm blinded by the lights" : "";
+            std::string prv_en = cfg_.lyrics_bilingual ? "I've been tryna call" : "";
+            std::string nxt_en = cfg_.lyrics_bilingual ? "No, I can't sleep until I feel your touch" : "";
+            float est_cur_h = estimate_lyric_height("我说哦，我被炫目的灯光照晕了眼", cur_en, c_zh, c_en);
+            float est_prv_h = estimate_lyric_height("我一直在试图联系你", prv_en, p_zh, p_en);
+            if (cfg_.lyrics_show_prev) {
+                set_txt(3, format_lyric_html("我一直在试图联系你", prv_en, p_zh, p_en, false, "#E2E8F0", "#94A3B8"),
+                        0.0f, y_cur - est_prv_h - 22.0f * ls, kLyrW, 0.28f, VH_TF_SHADOW);
+            } else {
+                shadow_mb_.texts[3].flags = 0;
+            }
+            set_txt(4, format_lyric_html("我说哦，我被炫目的灯光照晕了眼", cur_en, c_zh, c_en, true, "#FFFFFF", "#CBD5E1"),
+                    0.0f, y_cur, kLyrW, 1.00f, VH_TF_SHADOW);
+            set_txt(5, format_lyric_html("不，直到感受到你的触碰前我无法入眠", nxt_en, n_zh, n_en, false, "#E2E8F0", "#CBD5E1"),
+                    0.0f, y_cur + est_cur_h + 24.0f * ls, kLyrW, 0.65f, VH_TF_SHADOW);
+        } else {
+            shadow_mb_.texts[3].flags = 0;
+            shadow_mb_.texts[4].flags = 0;
+            shadow_mb_.texts[5].flags = 0;
+            shadow_mb_.texts[VH_BANNER_SLOT].flags = 0;
+        }
+
+        // Flush immediately to in-game VhMailbox
+        shadow_mb_.master_visible = 1u;
+        constexpr size_t kWriteOff = offsetof(VhMailbox, master_visible);
+        mem_.write(kCardMboxAddr + kWriteOff,
+                   reinterpret_cast<const uint8_t*>(&shadow_mb_) + kWriteOff,
+                   sizeof(shadow_mb_) - kWriteOff);
+        ++rev_;
+        mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
+        cur_master_vis_ = true;
+        dirty_ = false;
+    }
+
+    void exit_menu_mode(uint64_t now) {
+        if (!installed || !menu_mode_) return;
+        menu_mode_ = false;
+        // 1. Force hide_all() inside card_stub.c so every standalone menu rect & text slot hides cleanly
+        uint32_t z = 0;
+        ++rev_;
+        mem_.put(kCardMboxAddr + offsetof(VhMailbox, master_visible), z);
+        mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
+        for (int i = 0; i < 12; ++i) {
+            uint32_t app = 0;
+            if (mem_.get(kCardMboxAddr + offsetof(VhMailbox, applied_rev), app) && app == rev_) break;
+            usleep(4000);
+        }
+        cur_master_vis_ = false;
+
+        // 2. Restore normal rect ownership and clear all menu/preview text flags
+        for (int i = 0; i < 8; ++i) shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+        for (int i = 0; i < VH_MAX_TEXTS; ++i) shadow_mb_.texts[i].flags = 0;
+        for (int i = 0; i < 3; ++i) {
+            shadow_mb_.texts[i].bg_rect_idx = static_cast<int16_t>(i);
+            shadow_mb_.texts[i].bar_rect_idx = static_cast<int16_t>(3 + i);
+            police_last_html_[i].clear();
+            police_slot_uid_[i] = 0;
+            police_fade_until_[i] = 0;
+        }
+        shadow_mb_.texts[kTacticalSlot].bg_rect_idx = 6;
+        shadow_mb_.texts[kTacticalSlot].bar_rect_idx = 7;
+        tactical_html_.clear();
+        tactical_visible_ = false;
+        tactical_fade_until_ms_ = 0;
+        for (int p = 0; p < 5; ++p) {
+            pool_[p].role = -1;
+            pool_[p].last_html.clear();
+        }
+        on_config_reloaded(now);
+    }
+};
+
+// ---- In-Game Gamepad Hook Bridge (CAVE_SUB + 0x2c0, VhPadMailbox @ card_mbox_addr + 0x2000) ----
+class PadBridge {
+    GameMem& mem_;
+    uint8_t prev_call5_[5]{};
+    uint8_t patch_call5_[5]{};
+    uint32_t last_suppress_mask_ = 0;
+public:
+    bool installed = false;
+
+    explicit PadBridge(GameMem& m) : mem_(m) {}
+
+    bool install() {
+        uint8_t cur5[5]{};
+        if (!mem_.read(kAddrPadCallSite, cur5, 5)) return false;
+
+        int64_t rel = static_cast<int64_t>(kPadCaveAddr) - static_cast<int64_t>(kAddrPadCallSite + 5ULL);
+        if (rel < INT32_MIN || rel > INT32_MAX) return false;
+        int32_t rel32 = static_cast<int32_t>(rel);
+        patch_call5_[0] = 0xe8;
+        std::memcpy(patch_call5_ + 1, &rel32, 4);
+
+        uint64_t orig_fn = kAddrPadPlt;
+        if (std::memcmp(cur5, kOrigPadCall, 5) == 0) {
+            std::memcpy(prev_call5_, cur5, 5);
+        } else if (std::memcmp(cur5, patch_call5_, 5) == 0) {
+            // Hot-restart: already pointing to our pad_stub; preserve existing chained orig_fn
+            std::memcpy(prev_call5_, kOrigPadCall, 5);
+            uint64_t saved = 0;
+            if (mem_.get(kPadMboxAddr + offsetof(VhPadMailbox, orig_fn), saved) && saved >= 0x400000ULL) {
+                orig_fn = saved;
+            }
+        } else if (cur5[0] == 0xe8) {
+            // Coexistence: another plugin patched ioPad::Update() call -> chain cleanly!
+            int32_t other_rel = 0;
+            std::memcpy(&other_rel, cur5 + 1, 4);
+            orig_fn = static_cast<uint64_t>(static_cast<int64_t>(kAddrPadCallSite + 5ULL) + other_rel);
+            std::memcpy(prev_call5_, cur5, 5);
+            logf("PadBridge: Chaining upstream scePadReadState hook @ 0x%llx",
+                 static_cast<unsigned long long>(orig_fn));
+        } else {
+            logf("PadBridge: Unexpected bytes at 0x%llx (%02x %02x %02x %02x %02x), skipping gamepad menu hook",
+                 static_cast<unsigned long long>(kAddrPadCallSite),
+                 cur5[0], cur5[1], cur5[2], cur5[3], cur5[4]);
+            return false;
+        }
+
+        VhPadMailbox mb{};
+        mb.magic = VH_PAD_MAGIC;
+        mb.orig_fn = orig_fn;
+        mb.enabled = 1u;
+        if (!mem_.write(kPadMboxAddr, &mb, sizeof(mb))) return false;
+        if (!mem_.write(kPadCaveAddr, kPadStubBytes, g_gp->pad_stub_size)) return false;
+        if (!mem_.write(kAddrPadCallSite, patch_call5_, 5)) return false;
+
+        last_suppress_mask_ = 0;
+        installed = true;
+        logf("PadBridge v0.10.0 [%s]: Installed scePadReadState hook (%zu B) @ 0x%llx -> MBOX 0x%llx (orig=0x%llx)",
+             g_gp->version_name, g_gp->pad_stub_size,
+             static_cast<unsigned long long>(kPadCaveAddr),
+             static_cast<unsigned long long>(kPadMboxAddr),
+             static_cast<unsigned long long>(orig_fn));
+        return true;
+    }
+
+    bool poll(vicehud_menu::PadSample& out) const {
+        if (!installed) return false;
+        // Read buttons(+0x10), pad_ticks(+0x14), hb(+0x18), suppress(+0x1c), connected(+0x20), enabled(+0x24), touch_info(+0x28), touch_xy(+0x2c)
+        uint32_t w[8]{};
+        if (!mem_.read(kPadMboxAddr + offsetof(VhPadMailbox, buttons), w, sizeof(w))) return false;
+        out.buttons   = w[0];
+        out.pad_ticks = w[1];
+        out.connected = (w[4] != 0u);
+        out.touch_num = static_cast<uint8_t>(w[6] & 0xffu);
+        out.touch_id  = static_cast<uint8_t>((w[6] >> 8) & 0xffu);
+        out.touch_x   = static_cast<uint16_t>(w[7] & 0xffffu);
+        out.touch_y   = static_cast<uint16_t>((w[7] >> 16) & 0xffffu);
+        return true;
+    }
+
+    void apply_suppress(uint32_t mask, uint32_t pad_ticks) {
+        if (!installed) return;
+        if (mask == 0u && last_suppress_mask_ == 0u) return;
+        uint32_t pair[2] = {pad_ticks, mask}; // hb_pad_ticks (+0x18), suppress_mask (+0x1c)
+        mem_.write(kPadMboxAddr + offsetof(VhPadMailbox, hb_pad_ticks), pair, sizeof(pair));
+        last_suppress_mask_ = mask;
+    }
+
+    void uninstall() {
+        if (!installed) return;
+        uint32_t zeros[3]{0u, 0u, 0u}; // suppress_mask, connected, enabled
+        mem_.write(kPadMboxAddr + offsetof(VhPadMailbox, suppress_mask), zeros, sizeof(zeros));
+        usleep(35000);
+        uint8_t cur5[5]{};
+        if (mem_.read(kAddrPadCallSite, cur5, 5) && std::memcmp(cur5, patch_call5_, 5) == 0) {
+            mem_.write(kAddrPadCallSite, prev_call5_, 5);
+        }
+        installed = false;
+        logf("PadBridge: Restored scePadReadState call site cleanly");
     }
 };
 
@@ -2616,6 +3045,8 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
 
     SubtitleBridge bridge(mem);
     PoliceCardBridge card(mem, cfg);
+    PadBridge pad(mem);
+    vicehud_menu::NativeMenuController menu;
 
     for (int tries = 0; tries < 50 && !g_stop; ++tries) {
         uint64_t sub_mgr = 0, bank_pool = 0;
@@ -2658,6 +3089,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
     if (can_install_card(mono_ms())) {
         card.install(); // Optional graceful fallback to bottom bar if HUD movie not ready yet
     }
+    pad.install(); // Optional: enables offline in-game gamepad settings menu (L1+R1+Down)
 
     uint64_t pool_base = 0;
     uint32_t pool_cnt = 0, pool_stride = 0;
@@ -2666,6 +3098,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         uint8_t ph[16]{};
         if (!mem.read(kAddrWavePool, ph, 16) || !mem.get(kAddrBankPoolPtr, bank_pool) ||
             !mem.get(kAddrAudioEngine, audio_engine)) {
+            pad.uninstall();
             card.uninstall();
             bridge.uninstall();
             return;
@@ -2677,15 +3110,16 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
     if (pool_base < 0x10000000ULL || pool_cnt == 0 || pool_cnt > 2048 || pool_stride < 0x100 || pool_stride > 0x1000) {
         logf("Invalid WAVE_POOL: base=0x%llx cnt=%u stride=0x%x",
              static_cast<unsigned long long>(pool_base), pool_cnt, pool_stride);
+        pad.uninstall();
         card.uninstall();
         bridge.uninstall();
         return;
     }
-    logf("Attached v0.9.0 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d mode=%s leonida_dir=%d",
+    logf("Attached v0.10.0 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s leonida_dir=%d",
          g_gp->version_name,
          static_cast<int>(pid), static_cast<unsigned long long>(pool_base),
          pool_cnt, pool_stride, static_cast<unsigned long long>(bank_pool),
-         static_cast<unsigned long long>(audio_engine), card.installed ? 1 : 0,
+         static_cast<unsigned long long>(audio_engine), card.installed ? 1 : 0, pad.installed ? 1 : 0,
          cfg.police_tactical ? "tactical" : "basic", has_leonida ? 1 : 0);
 
     bool startup_toast_sent = false;
@@ -2736,6 +3170,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
     uint32_t last_diag_tid = 0;
     uint64_t last_stat_ms = mono_ms();
     uint64_t last_card_retry_ms = mono_ms();
+    uint64_t last_passenger_mix_ms = 0;
     std::unordered_map<std::string, uint64_t> drop_log_cd;
 
     auto log_drop = [&](const std::string& key, uint64_t now, const char* reason, float g, uint16_t ctrl) {
@@ -2819,6 +3254,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         uint8_t p_code = 0, p_user = 0, p_sys = 0, hud_ready = 1;
         if (!mem.get(kAddrGameTimeMs, gt)) {
             logf("Lost process PID %d (game exited)", static_cast<int>(pid));
+            pad.installed = false;
             bridge.installed = false;
             card.installed = false;
             break;
@@ -2861,10 +3297,14 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 }
             }
             if (reloaded) {
-                card.on_config_reloaded(now);
-                logf("Config hot-reloaded (en=%d pol=%s pscale=%.2f lyr=%d lscale=%.2f npc_g=%.3f npc_lines=%d)",
+                if (menu.is_open() && card.installed) {
+                    card.render_menu_frame(menu.build_view(cfg));
+                } else {
+                    card.on_config_reloaded(now);
+                }
+                logf("Config hot-reloaded (en=%d pol=%s pscale=%.2f lyr=%d lscale=%.2f npc_g=%.3f npc_lines=%d combo=%d)",
                      cfg.enabled ? 1 : 0, cfg.police_tactical ? "tactical" : "basic", cfg.police_font_scale,
-                     cfg.lyrics_enabled ? 1 : 0, cfg.lyrics_font_scale, cfg.npc_min_gain, cfg.npc_max_lines);
+                     cfg.lyrics_enabled ? 1 : 0, cfg.lyrics_font_scale, cfg.npc_min_gain, cfg.npc_max_lines, cfg.menu_combo);
             }
         }
 
@@ -2873,7 +3313,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         if (!paused && hud_ready != 0) {
             if (!startup_toast_sent) {
                 startup_toast_sent = true;
-                bridge.submit(std::string("~HC_0x") + kColorDispatch + "~ViceHUD Native v0.9.0~s~ 已启动", 2500);
+                bridge.submit(std::string("~HC_0x") + kColorDispatch + "~ViceHUD Native v0.10.0~s~ 已启动", 2500);
             }
             if (!card.installed && now - last_card_retry_ms >= 1000) {
                 last_card_retry_ms = now;
@@ -2882,6 +3322,44 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 }
             } else if (card.installed) {
                 card.check_hud_health(now);
+            }
+        }
+
+        // ---- In-Game Native 4K GFx Gamepad Settings Menu (pure offline, zero PKG, 500ms anti-lockout watchdog) ----
+        if (pad.installed && card.installed) {
+            vicehud_menu::PadSample ps{};
+            if (pad.poll(ps)) {
+                bool can_open_menu = (!paused && hud_ready != 0 && ps.connected);
+                auto mo = menu.update(ps, can_open_menu, cfg, now);
+                pad.apply_suppress(mo.suppress_mask, ps.pad_ticks);
+                if (mo.opened_now) {
+                    if (own_id) {
+                        bridge.withdraw(own_id);
+                        own_id = 0;
+                        own_prio = 9;
+                        own_lines.clear();
+                        own_text.clear();
+                    }
+                    card.enter_menu_mode();
+                    card.render_menu_frame(menu.build_view(cfg));
+                    logf("NativeMenu: Opened via gamepad combo (mode=%d)", cfg.menu_combo);
+                } else if (mo.closed_now) {
+                    cfg.save(kConfigPath);
+                    pthread_mutex_lock(&g_cfg_mtx);
+                    g_shared_cfg = cfg;
+                    pthread_mutex_unlock(&g_cfg_mtx);
+                    seen_cfg_gen = g_cfg_gen.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                    struct stat st_cfg{};
+                    if (stat(kConfigPath, &st_cfg) == 0) last_cfg_mtime = st_cfg.st_mtime;
+                    card.exit_menu_mode(now);
+                    logf("NativeMenu: Saved config.ini & closed cleanly");
+                } else if (mo.need_render && menu.is_open()) {
+                    card.render_menu_frame(menu.build_view(cfg));
+                }
+                if (menu.is_open()) {
+                    usleep(20000);
+                    continue;
+                }
             }
         }
 
@@ -3028,10 +3506,16 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             }
         }
 
-        // Build MixerSnapshot ONLY on ticks with actual matched voice hits (saves 80%+ idle kernel IPC!)
+        // Build MixerSnapshot on ticks with actual matched voice hits, OR every 150ms in passenger seat
+        // to resolve partner-driven car radio lane from RadioMgr+0x980 (saves 80%+ idle kernel IPC!)
+        bool need_passenger_mix = radio_mon.needs_passenger_resolve() && (now - last_passenger_mix_ms >= 150ULL);
         bool have_mix = false;
-        if (!raw_hits.empty()) {
+        if (!raw_hits.empty() || need_passenger_mix) {
             have_mix = mixer_snap.build(mem, pool_base, pool_cnt, pool_stride, mask.data(), kinds.data());
+            if (have_mix && radio_mon.needs_passenger_resolve()) {
+                last_passenger_mix_ms = now;
+                radio_mon.resolve_passenger_station(mem, mixer_snap.radio_lane_gains(), now);
+            }
         }
 
         // ---- Right-Side Native 4K GFx Continuous Scrolling Bilingual Lyrics + Song Banner ----
@@ -3397,9 +3881,9 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
 
         if (now - last_stat_ms >= 30000) {
             last_stat_ms = now;
-            logf("Heartbeat v0.9.0 [%s]: PID=%d card=%d banks=%zu sub=%llu card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
+            logf("Heartbeat v0.10.0 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
                  g_gp->version_name,
-                 static_cast<int>(pid), card.installed ? 1 : 0, bank_cache.size(),
+                 static_cast<int>(pid), card.installed ? 1 : 0, pad.installed ? 1 : 0, bank_cache.size(),
                  static_cast<unsigned long long>(total_shown_sub),
                  static_cast<unsigned long long>(total_shown_card),
                  static_cast<unsigned long long>(total_shown_lyrics),
@@ -3411,6 +3895,11 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
     }
 
     if (own_id) bridge.withdraw(own_id);
+    if (menu.is_open()) {
+        menu.force_close(mono_ms());
+        card.exit_menu_mode(mono_ms());
+    }
+    pad.uninstall();
     card.uninstall();
     bridge.uninstall();
 }
@@ -3449,7 +3938,7 @@ int main() {
     }
 
     g_log = fopen(kLogPath, "wb");
-    logf("ViceHUD Native PS5 v0.9.0 starting (pid=%d, dual-build 01.002.001 + 01.003.001 standalone payload)", static_cast<int>(my_pid));
+    logf("ViceHUD Native PS5 v0.10.0 starting (pid=%d, dual-build 01.002.001 + 01.003.001 standalone payload)", static_cast<int>(my_pid));
 
     ViceConfig cfg;
     if (cfg.load(kConfigPath)) {
@@ -3511,7 +4000,7 @@ int main() {
     }
 
     web_srv.stop();
-    logf("ViceHUD Native PS5 v0.9.0 stopped cleanly");
+    logf("ViceHUD Native PS5 v0.10.0 stopped cleanly");
     if (g_log) fclose(g_log);
     {
         FILE* pf = fopen(kPidPath, "rb");

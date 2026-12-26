@@ -25,7 +25,7 @@ static constexpr const char kSettingsHtml[] = R"HTML(<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>ViceHUD Native v0.9.0 设置</title>
+<title>ViceHUD Native v0.10.0 设置</title>
 <style>
 :root{--bg:#090d16;--card:#111827;--line:#1f2937;--fg:#f3f4f6;--mut:#9ca3af;--cyan:#38bdf8;--pink:#f472b6;--red:#ef4444;--ok:#34d399}
 *{box-sizing:border-box}
@@ -63,7 +63,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
       <div class="brand">ViceHUD Native</div>
       <div class="sub">PS5 GTA VI 独立离线字幕与 HUD 增强 · 实时热重载</div>
     </div>
-    <span class="badge" id="ver">v0.8.0</span>
+    <span class="badge" id="ver">v0.10.0</span>
   </header>
 
   <div class="tabs">
@@ -76,6 +76,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
   <div id="tab-gen" class="panel active">
     <div class="row"><div><div class="lbl">总开关</div><div class="sub">关闭后隐藏所有附加 HUD 面板</div></div><div class="ctl"><input type="checkbox" id="enabled"/></div></div>
     <div class="row"><div><div class="lbl">减少动态效果（MEMC 友好）</div><div class="sub">缩短位移改为轻量渐隐，适合开启运动补偿的显示器</div></div><div class="ctl"><input type="checkbox" id="reduced_motion"/></div></div>
+    <div class="row"><div><div class="lbl">游戏内手柄设置菜单呼出方式</div><div class="sub">纯离线在游戏画面内滑动触摸板或按组合键呼出原生设置面板</div></div><div class="ctl"><select id="menu_combo"><option value="0">触摸板向左滑 (默认)</option><option value="1">触摸板向右滑</option><option value="2">触摸板向上滑</option><option value="3">触摸板向下滑</option><option value="4">L1 + R1 + 十字键下</option><option value="5">关闭快捷键</option></select></div></div>
   </div>
 
   <div id="tab-lyr" class="panel">
@@ -123,14 +124,15 @@ ranges.forEach(id=>{const el=document.getElementById(id);el.oninput=()=>{documen
 function msg(t,err){const el=document.getElementById('toast');el.style.color=err?'#f87171':'#34d399';el.textContent=t;}
 async function loadCfg(){
   const r=await fetch('/api/config',{cache:'no-store'});const c=await r.json();
-  document.getElementById('ver').textContent=c.version||'v0.8.0';
+  document.getElementById('ver').textContent=c.version||'v0.10.0';
   checks.forEach(id=>document.getElementById(id).checked=!!c[id]);
   document.getElementById('police_tactical').value=c.police_tactical?'true':'false';
   document.getElementById('npc_max_lines').value=String(c.npc_max_lines||1);
+  document.getElementById('menu_combo').value=String(c.menu_combo||0);
   ranges.forEach(id=>{const el=document.getElementById(id);el.value=c[id];document.getElementById('v_'+id).textContent=fmt(id,c[id]);});
 }
 async function saveCfg(){
-  const body={police_tactical:document.getElementById('police_tactical').value==='true',npc_max_lines:Number(document.getElementById('npc_max_lines').value)};
+  const body={police_tactical:document.getElementById('police_tactical').value==='true',npc_max_lines:Number(document.getElementById('npc_max_lines').value),menu_combo:Number(document.getElementById('menu_combo').value)};
   checks.forEach(id=>body[id]=document.getElementById(id).checked);
   ranges.forEach(id=>body[id]=Number(document.getElementById(id).value));
   body.npc_keep_gain=Number((body.npc_min_gain*0.5).toFixed(3));

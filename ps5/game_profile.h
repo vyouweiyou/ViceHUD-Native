@@ -6,6 +6,7 @@
 #include <cstdint>
 #include "sub_stub_bin.h"
 #include "card_stub_bin.h"
+#include "pad_stub_bin.h"
 
 struct GameProfile {
     const char* version_name;
@@ -47,14 +48,21 @@ struct GameProfile {
     uint64_t text_store_count;
     uint64_t text_store_bitmap;
 
+    // Gamepad scePadReadState hook (rage::ioPad::Update -> CAVE_SUB + 0x2c0)
+    uint64_t pad_call_site;
+    uint64_t pad_plt;
+
     uint8_t  orig_hook_call[5];
     uint8_t  orig_cave_sub[8];
     uint8_t  orig_cave_card[8];
+    uint8_t  orig_pad_call[5];
 
     const uint8_t* sub_stub_bytes;
     size_t         sub_stub_size;
     const uint8_t* card_stub_bytes;
     size_t         card_stub_size;
+    const uint8_t* pad_stub_bytes;
+    size_t         pad_stub_size;
 };
 
 static constexpr GameProfile kProfiles[2] = {
@@ -72,11 +80,14 @@ static constexpr GameProfile kProfiles[2] = {
         0x0a795598ULL, 0x0a795498ULL,
         0x0e179e00ULL, 0x0ebbb860ULL, 0x0e10a530ULL, 0x0e0ec6c0ULL,
         0x0a7b7d20ULL, 0x0eb6b238ULL, 0x0eb6b240ULL, 0x0eb6b244ULL, 0x0eb6b258ULL,
+        0x088123fdULL, 0x09367390ULL,
         {0xe8, 0x3a, 0x3d, 0x4a, 0xf9},
         {0x48, 0x8d, 0x05, 0x69, 0x8a, 0x63, 0xfb, 0x48},
         {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56},
+        {0xe8, 0x8e, 0x4f, 0xb5, 0x00},
         kSubStub01002001Bytes, sizeof(kSubStub01002001Bytes),
         kCardStub01002001Bytes, sizeof(kCardStub01002001Bytes),
+        kPadStub01002001Bytes, sizeof(kPadStub01002001Bytes),
     },
     // 1: GTA VI PPSA38500 01.003.001 (Live-Verified)
     {
@@ -92,10 +103,13 @@ static constexpr GameProfile kProfiles[2] = {
         0x0a6f1688ULL, 0x0a6f1588ULL,
         0x0e096400ULL, 0x0ead7f80ULL, 0x0e026b30ULL, 0x0e008a10ULL,
         0x0a713e10ULL, 0x0ea87968ULL, 0x0ea87970ULL, 0x0ea87974ULL, 0x0ea87988ULL,
+        0x08789fbdULL, 0x092c7380ULL,
         {0xe8, 0xea, 0x24, 0x58, 0xf9},
         {0x05, 0x4c, 0x89, 0x3d, 0xc0, 0x96, 0x41, 0x05},
         {0x52, 0xfe, 0x48, 0x89, 0x3d, 0x97, 0xf4, 0x92},
+        {0xe8, 0xbe, 0xd3, 0xb3, 0x00},
         kSubStub01003001Bytes, sizeof(kSubStub01003001Bytes),
         kCardStub01003001Bytes, sizeof(kCardStub01003001Bytes),
+        kPadStub01003001Bytes, sizeof(kPadStub01003001Bytes),
     },
 };

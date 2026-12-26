@@ -93,3 +93,43 @@ typedef struct VhMailbox {
     VhRectSlot rects[VH_MAX_RECTS];   // +0x48 (384 bytes)
     VhTextSlot texts[VH_MAX_TEXTS];   // +0x1c8 (6,528 bytes)
 } VhMailbox; // 6,984 bytes (fits easily in 16,384 B)
+
+// Shared Gamepad Hook Mailbox inside unused tail of card_mbox_addr (+0x2000, 64 bytes)
+// Code lives in unused 320 B RX gap inside CAVE_SUB (+0x2c0..+0x3ff).
+#define VH_PAD_STUB_OFFSET 0x2c0ULL
+#define VH_PAD_MBOX_OFFSET 0x2000ULL
+#define VH_PAD_MAGIC       0x5648504144313030ULL // "VHPAD100"
+
+// Standard PS5 DualSense ScePadData.buttons bitmasks (+0x00)
+#define VH_BTN_L3          0x00000002u
+#define VH_BTN_R3          0x00000004u
+#define VH_BTN_OPTIONS     0x00000008u
+#define VH_BTN_UP          0x00000010u
+#define VH_BTN_RIGHT       0x00000020u
+#define VH_BTN_DOWN        0x00000040u
+#define VH_BTN_LEFT        0x00000080u
+#define VH_BTN_DPAD        (VH_BTN_UP | VH_BTN_RIGHT | VH_BTN_DOWN | VH_BTN_LEFT)
+#define VH_BTN_L2          0x00000100u
+#define VH_BTN_R2          0x00000200u
+#define VH_BTN_L1          0x00000400u
+#define VH_BTN_R1          0x00000800u
+#define VH_BTN_TRIANGLE    0x00001000u
+#define VH_BTN_CIRCLE      0x00002000u
+#define VH_BTN_CROSS       0x00004000u
+#define VH_BTN_SQUARE      0x00008000u
+#define VH_BTN_TOUCHPAD    0x00100000u
+#define VH_BTN_INTERCEPTED 0x80000000u
+
+typedef struct VhPadMailbox {
+    volatile uint64_t magic;         // +0x00 VH_PAD_MAGIC
+    volatile uint64_t orig_fn;       // +0x08 scePadReadState@PLT (or chained hook)
+    volatile uint32_t buttons;       // +0x10 raw ScePadData.buttons
+    volatile uint32_t pad_ticks;     // +0x14 incremented every ioPad::Update() call
+    volatile uint32_t hb_pad_ticks;  // +0x18 echoed by external payload while suppressing
+    volatile uint32_t suppress_mask; // +0x1c bits cleared from ScePadData.buttons when watchdog alive
+    volatile uint32_t connected;     // +0x20 ScePadData.connected (0/1)
+    volatile uint32_t enabled;       // +0x24 1=active, 0=pure passthrough
+    volatile uint32_t touch_info;    // +0x28 bits[0..7]=touchNum (0..2), bits[8..15]=touch[0].id
+    volatile uint32_t touch_xy;      // +0x2c bits[0..15]=touch[0].x (0..1919), bits[16..31]=touch[0].y (0..1079)
+    volatile uint32_t reserved[4];   // +0x30..+0x3f
+} VhPadMailbox; // 64 bytes

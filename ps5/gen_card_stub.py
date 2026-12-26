@@ -124,7 +124,27 @@ def main() -> None:
         '#include "gfx_protocol.h"',
     ] + fmt_array("kCardStub01002001Bytes", card_02) + fmt_array("kCardStub01003001Bytes", card_03)
     (ROOT / "ps5/card_stub_bin.h").write_text("\n".join(card_hdr) + "\n", encoding="utf-8")
-    print("Generated ps5/sub_stub_bin.h and ps5/card_stub_bin.h successfully.")
+
+    # 3. Gamepad scePadReadState hook stubs (pad_stub.c -> CAVE_SUB + 0x2c0, max 320 B)
+    pad_02 = build_bin(
+        "pad_stub_01002001", ROOT / "ps5/pad_stub.c", "pad_entry", 0x08a0fea0 + 0x2c0,
+        ["STUB_PAD_MBOX_ADDR=0x0e4da000ULL"],
+        0x140,
+    )
+    pad_03 = build_bin(
+        "pad_stub_01003001", ROOT / "ps5/pad_stub.c", "pad_entry", 0x06054a20 + 0x2c0,
+        ["STUB_PAD_MBOX_ADDR=0x0e3f6000ULL"],
+        0x140,
+    )
+    pad_hdr = [
+        "// Auto-generated from ps5/pad_stub.c — Dual-Version (01.002.001 + 01.003.001) Gamepad Hook Stubs",
+        "#pragma once",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        '#include "gfx_protocol.h"',
+    ] + fmt_array("kPadStub01002001Bytes", pad_02) + fmt_array("kPadStub01003001Bytes", pad_03)
+    (ROOT / "ps5/pad_stub_bin.h").write_text("\n".join(pad_hdr) + "\n", encoding="utf-8")
+    print("Generated ps5/sub_stub_bin.h, ps5/card_stub_bin.h, and ps5/pad_stub_bin.h successfully.")
 
 
 if __name__ == "__main__":

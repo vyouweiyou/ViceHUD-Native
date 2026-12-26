@@ -39,6 +39,7 @@ struct ViceConfig {
     float radio_world_gain = 0.350f;// World-speaker radio threshold when not tuned
 
     bool reduced_motion = false;    // true = gentle fade-only / minimal slide (friendly for MEMC / motion sensitivity)
+    int menu_combo = 0;             // 0=触摸板左滑(默认), 1=右滑, 2=上滑, 3=下滑, 4=L1+R1+下, 5=关闭
 
     void clamp_all() {
         police_bg_alpha   = std::clamp(police_bg_alpha, 0.10f, 0.85f);
@@ -56,6 +57,7 @@ struct ViceConfig {
         pol_keep_gain     = std::clamp(pol_keep_gain, 0.003f, pol_min_gain);
         hysteresis_ms     = std::clamp<uint32_t>(hysteresis_ms, 100u, 2000u);
         radio_world_gain  = std::clamp(radio_world_gain, 0.050f, 1.000f);
+        menu_combo        = std::clamp(menu_combo, 0, 5);
     }
 
     static std::string trim(const std::string& s) {
@@ -90,6 +92,7 @@ struct ViceConfig {
         else if (k == "hysteresis_ms") hysteresis_ms = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
         else if (k == "radio_world_gain") radio_world_gain = std::strtof(v.c_str(), nullptr);
         else if (k == "reduced_motion") reduced_motion = (v == "1" || v == "true");
+        else if (k == "menu_combo") menu_combo = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
     }
 
     bool load(const char* path) {
@@ -111,7 +114,7 @@ struct ViceConfig {
         FILE* f = std::fopen(path, "wb");
         if (!f) return false;
         std::fprintf(f,
-            "# ViceHUD Native v0.8.0 Configuration (Hot-Reloaded)\n"
+            "# ViceHUD Native v0.10.0 Configuration (Hot-Reloaded)\n"
             "enabled=%d\n"
             "police_mode=%s\n"
             "police_bg_alpha=%.2f\n"
@@ -134,7 +137,8 @@ struct ViceConfig {
             "pol_keep_gain=%.3f\n"
             "hysteresis_ms=%u\n"
             "radio_world_gain=%.3f\n"
-            "reduced_motion=%d\n",
+            "reduced_motion=%d\n"
+            "menu_combo=%d\n",
             enabled ? 1 : 0,
             police_tactical ? "tactical" : "basic",
             police_bg_alpha, police_x, police_y, police_font_scale,
@@ -147,7 +151,8 @@ struct ViceConfig {
             lyrics_x, lyrics_y, lyrics_font_scale,
             npc_min_gain, npc_keep_gain, npc_max_lines,
             pol_min_gain, pol_keep_gain, hysteresis_ms, radio_world_gain,
-            reduced_motion ? 1 : 0);
+            reduced_motion ? 1 : 0,
+            menu_combo);
         std::fclose(f);
         return true;
     }
@@ -155,14 +160,14 @@ struct ViceConfig {
     std::string to_json() const {
         char buf[1024];
         std::snprintf(buf, sizeof(buf),
-            "{\"version\":\"v0.9.0\",\"enabled\":%s,\"police_tactical\":%s,"
+            "{\"version\":\"v0.10.0\",\"enabled\":%s,\"police_tactical\":%s,"
             "\"police_bg_alpha\":%.2f,\"police_x\":%.0f,\"police_y\":%.0f,\"police_font_scale\":%.2f,"
             "\"lyrics_enabled\":%s,\"lyrics_bilingual\":%s,\"lyrics_scroll\":%s,"
             "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_anim_ms\":%u,"
             "\"lyrics_x\":%.0f,\"lyrics_y\":%.0f,\"lyrics_font_scale\":%.2f,"
             "\"npc_min_gain\":%.3f,\"npc_keep_gain\":%.3f,\"npc_max_lines\":%d,"
             "\"pol_min_gain\":%.3f,\"pol_keep_gain\":%.3f,\"hysteresis_ms\":%u,"
-            "\"radio_world_gain\":%.3f,\"reduced_motion\":%s}",
+            "\"radio_world_gain\":%.3f,\"reduced_motion\":%s,\"menu_combo\":%d}",
             enabled ? "true" : "false",
             police_tactical ? "true" : "false",
             police_bg_alpha, police_x, police_y, police_font_scale,
@@ -176,7 +181,8 @@ struct ViceConfig {
             npc_min_gain, npc_keep_gain, npc_max_lines,
             pol_min_gain, pol_keep_gain, hysteresis_ms,
             radio_world_gain,
-            reduced_motion ? "true" : "false");
+            reduced_motion ? "true" : "false",
+            menu_combo);
         return std::string(buf);
     }
 
