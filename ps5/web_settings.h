@@ -25,7 +25,7 @@ static constexpr const char kSettingsHtml[] = R"HTML(<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>ViceHUD Native v0.10.0 设置</title>
+<title>ViceHUD Native v0.10.1 设置</title>
 <style>
 :root{--bg:#090d16;--card:#111827;--line:#1f2937;--fg:#f3f4f6;--mut:#9ca3af;--cyan:#38bdf8;--pink:#f472b6;--red:#ef4444;--ok:#34d399}
 *{box-sizing:border-box}
@@ -63,7 +63,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
       <div class="brand">ViceHUD Native</div>
       <div class="sub">PS5 GTA VI 独立离线字幕与 HUD 增强 · 实时热重载</div>
     </div>
-    <span class="badge" id="ver">v0.10.0</span>
+    <span class="badge" id="ver">v0.10.1</span>
   </header>
 
   <div class="tabs">
@@ -100,7 +100,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
   </div>
 
   <div id="tab-aud" class="panel">
-    <div class="row"><div><div class="lbl">路人 NPC 最大行数</div><div class="sub">推荐 1 行，嘈杂街头更清爽</div></div><div class="ctl"><select id="npc_max_lines"><option value="1">1 行（推荐）</option><option value="2">2 行</option></select></div></div>
+    <div class="row"><div><div class="lbl">路人 NPC 最大行数</div><div class="sub">选“关闭”可屏蔽路人字幕；推荐 1 行，嘈杂街头更清爽</div></div><div class="ctl"><select id="npc_max_lines"><option value="0">关闭（不显示路人）</option><option value="1">1 行（推荐）</option><option value="2">2 行</option></select></div></div>
     <div class="row"><div><div class="lbl">路人 NPC 拾取门槛</div><div class="sub">越高越只收近处清晰路人（默认 0.045）</div></div><div class="ctl"><input type="range" id="npc_min_gain" min="0.010" max="0.200" step="0.005"/><span class="val" id="v_npc_min_gain"></span></div></div>
     <div class="row"><div><div class="lbl">警务语音拾取门槛</div><div class="sub">默认 0.016</div></div><div class="ctl"><input type="range" id="pol_min_gain" min="0.005" max="0.150" step="0.005"/><span class="val" id="v_pol_min_gain"></span></div></div>
     <div class="row"><div><div class="lbl">语音保持迟滞 (ms)</div><div class="sub">防止声音短暂波动导致字幕闪烁</div></div><div class="ctl"><input type="range" id="hysteresis_ms" min="100" max="1500" step="50"/><span class="val" id="v_hysteresis_ms"></span></div></div>
@@ -124,11 +124,11 @@ ranges.forEach(id=>{const el=document.getElementById(id);el.oninput=()=>{documen
 function msg(t,err){const el=document.getElementById('toast');el.style.color=err?'#f87171':'#34d399';el.textContent=t;}
 async function loadCfg(){
   const r=await fetch('/api/config',{cache:'no-store'});const c=await r.json();
-  document.getElementById('ver').textContent=c.version||'v0.10.0';
+  document.getElementById('ver').textContent=c.version||'v0.10.1';
   checks.forEach(id=>document.getElementById(id).checked=!!c[id]);
   document.getElementById('police_tactical').value=c.police_tactical?'true':'false';
-  document.getElementById('npc_max_lines').value=String(c.npc_max_lines||1);
-  document.getElementById('menu_combo').value=String(c.menu_combo||0);
+  document.getElementById('npc_max_lines').value=String(c.npc_max_lines===undefined?1:c.npc_max_lines);
+  document.getElementById('menu_combo').value=String(c.menu_combo===undefined?0:c.menu_combo);
   ranges.forEach(id=>{const el=document.getElementById(id);el.value=c[id];document.getElementById('v_'+id).textContent=fmt(id,c[id]);});
 }
 async function saveCfg(){

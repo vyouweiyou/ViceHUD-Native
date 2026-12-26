@@ -146,7 +146,7 @@ class NativeMenuController {
         }
         if (t == 3) {
             switch (r) {
-                case 0: return {"路人最大行数", "推荐 1 行，嘈杂街头更清爽不刷屏", cfg.npc_max_lines == 2 ? "2 行" : "1 行 (推荐)"};
+                case 0: return {"路人最大行数", "关闭可屏蔽路人字幕；推荐 1 行，嘈杂街头更清爽", cfg.npc_max_lines == 0 ? "关闭" : (cfg.npc_max_lines == 2 ? "2 行" : "1 行 (推荐)")};
                 case 1: return {"路人拾取门槛", "越高越只收录近处清晰路人 (默认 0.045)", fmt_f("%.3f", cfg.npc_min_gain)};
                 case 2: return {"警务语音门槛", "越低越灵敏，越高越过滤远处警声 (默认 0.016)", fmt_f("%.3f", cfg.pol_min_gain)};
                 case 3: return {"语音保持迟滞", "防止短暂音量波动导致字幕闪烁 (默认 650 ms)", fmt_u("%u ms", cfg.hysteresis_ms)};
@@ -190,7 +190,7 @@ class NativeMenuController {
             }
         } else if (t == 3) {
             switch (r) {
-                case 0: cfg.npc_max_lines = (cfg.npc_max_lines == 1) ? 2 : 1; return true;
+                case 0: cfg.npc_max_lines = (cfg.npc_max_lines + (dir > 0 ? 1 : 2)) % 3; return true;
                 case 1:
                     cfg.npc_min_gain = std::round((cfg.npc_min_gain + dir * 0.005f) * 200.0f) / 200.0f;
                     cfg.npc_min_gain = std::clamp(cfg.npc_min_gain, 0.010f, 0.200f);

@@ -32,7 +32,7 @@ struct ViceConfig {
 
     float npc_min_gain = 0.045f;    // Minimum audible gain for NPC speech (higher = closer only)
     float npc_keep_gain = 0.022f;   // Release hysteresis threshold for active NPC speech
-    int npc_max_lines = 1;          // 1 = clean single NPC line (recommended), 2 = allow 2 NPC lines
+    int npc_max_lines = 1;          // 0 = disabled, 1 = clean single NPC line (recommended), 2 = allow 2 NPC lines
     float pol_min_gain = 0.016f;    // Police speech onset gain
     float pol_keep_gain = 0.007f;   // Police speech release hysteresis gain
     uint32_t hysteresis_ms = 650u;  // Audio dip hold window (ms)
@@ -52,7 +52,7 @@ struct ViceConfig {
         lyrics_font_scale = std::clamp(lyrics_font_scale, 0.80f, 2.50f);
         npc_min_gain      = std::clamp(npc_min_gain, 0.010f, 0.300f);
         npc_keep_gain     = std::clamp(npc_keep_gain, 0.005f, npc_min_gain);
-        npc_max_lines     = std::clamp(npc_max_lines, 1, 2);
+        npc_max_lines     = std::clamp(npc_max_lines, 0, 2);
         pol_min_gain      = std::clamp(pol_min_gain, 0.005f, 0.250f);
         pol_keep_gain     = std::clamp(pol_keep_gain, 0.003f, pol_min_gain);
         hysteresis_ms     = std::clamp<uint32_t>(hysteresis_ms, 100u, 2000u);
@@ -87,6 +87,11 @@ struct ViceConfig {
         else if (k == "npc_min_gain") npc_min_gain = std::strtof(v.c_str(), nullptr);
         else if (k == "npc_keep_gain") npc_keep_gain = std::strtof(v.c_str(), nullptr);
         else if (k == "npc_max_lines") npc_max_lines = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
+        else if (k == "npc_enabled") {
+            bool en = (v != "0" && v != "false");
+            if (!en) npc_max_lines = 0;
+            else if (npc_max_lines == 0) npc_max_lines = 1;
+        }
         else if (k == "pol_min_gain") pol_min_gain = std::strtof(v.c_str(), nullptr);
         else if (k == "pol_keep_gain") pol_keep_gain = std::strtof(v.c_str(), nullptr);
         else if (k == "hysteresis_ms") hysteresis_ms = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
@@ -114,7 +119,7 @@ struct ViceConfig {
         FILE* f = std::fopen(path, "wb");
         if (!f) return false;
         std::fprintf(f,
-            "# ViceHUD Native v0.10.0 Configuration (Hot-Reloaded)\n"
+            "# ViceHUD Native v0.10.1 Configuration (Hot-Reloaded)\n"
             "enabled=%d\n"
             "police_mode=%s\n"
             "police_bg_alpha=%.2f\n"
@@ -160,7 +165,7 @@ struct ViceConfig {
     std::string to_json() const {
         char buf[1024];
         std::snprintf(buf, sizeof(buf),
-            "{\"version\":\"v0.10.0\",\"enabled\":%s,\"police_tactical\":%s,"
+            "{\"version\":\"v0.10.1\",\"enabled\":%s,\"police_tactical\":%s,"
             "\"police_bg_alpha\":%.2f,\"police_x\":%.0f,\"police_y\":%.0f,\"police_font_scale\":%.2f,"
             "\"lyrics_enabled\":%s,\"lyrics_bilingual\":%s,\"lyrics_scroll\":%s,"
             "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_anim_ms\":%u,"

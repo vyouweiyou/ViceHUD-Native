@@ -271,21 +271,58 @@ bool title_of_pid(pid_t pid, char out[16]) {
     return false;
 }
 
-pid_t find_gta6_pid() {
+const GameProfile* detect_game_profile(const GameMem& mem) {
+    uint8_t sig[8]{};
+    for (const auto& p : kProfiles) {
+        if (mem.read(p.player_ped_id, sig, 8) && std::memcmp(sig, kOrigPlayerPedPrologue, 8) == 0) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+bool is_known_gta6_title(const char* tid) {
+    return std::strcmp(tid, "PPSA38500") == 0 || std::strcmp(tid, "PPSA01547") == 0;
+}
+
+pid_t find_gta6_pid(char out_tid[16] = nullptr) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
     size_t sz = 0;
     if (sysctl(mib, 4, nullptr, &sz, nullptr, 0) != 0 || sz == 0) return -1;
     std::vector<uint8_t> buf(sz + sz / 4);
     sz = buf.size();
     if (sysctl(mib, 4, buf.data(), &sz, nullptr, 0) != 0) return -1;
+    pid_t fallback_known_pid = -1;
+    char fallback_tid[16]{};
     for (size_t off = 0; off + sizeof(kinfo_proc) <= sz;) {
         auto* ki = reinterpret_cast<const kinfo_proc*>(buf.data() + off);
         if (ki->ki_structsize <= 0) break;
         off += static_cast<size_t>(ki->ki_structsize);
         if (ki->ki_pid <= 0 || std::strncmp(ki->ki_comm, "eboot.bin", 9) != 0) continue;
         char tid[16]{};
-        if (title_of_pid(ki->ki_pid, tid) && std::strcmp(tid, "PPSA38500") == 0)
+        if (!title_of_pid(ki->ki_pid, tid) || std::strncmp(tid, "PPSA", 4) != 0) continue;
+        // Match any regional GTA VI SKU (PPSA38500, PPSA01547, etc.) via read-only code signature.
+        GameMem probe;
+        probe.pid = ki->ki_pid;
+        if (detect_game_profile(probe) != nullptr) {
+            if (out_tid) {
+                std::strncpy(out_tid, tid, 15);
+                out_tid[15] = '\0';
+            }
             return ki->ki_pid;
+        }
+        if (fallback_known_pid < 0 && is_known_gta6_title(tid)) {
+            fallback_known_pid = ki->ki_pid;
+            std::strncpy(fallback_tid, tid, 15);
+            fallback_tid[15] = '\0';
+        }
+    }
+    if (fallback_known_pid > 0) {
+        if (out_tid) {
+            std::strncpy(out_tid, fallback_tid, 15);
+            out_tid[15] = '\0';
+        }
+        return fallback_known_pid;
     }
     return -1;
 }
@@ -1760,7 +1797,7 @@ public:
         cur_master_vis_ = false;
         dirty_ = false;
         installed = true;
-        logf("PoliceCard v0.10.0 [%s]: Installed GFx Microkernel (%zu B) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
+        logf("PoliceCard v0.10.1 [%s]: Installed GFx Microkernel (%zu B) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
              g_gp->version_name,
              g_gp->card_stub_size,
              static_cast<unsigned long long>(kCardCaveAddr),
@@ -2399,7 +2436,7 @@ public:
         }
 
         // 2. Header + 4 Tab Pills (text slot 10 — compact HTML ~345 B << 448 B cap, zero clipping!)
-        std::string hdr = "<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#38BDF8\"><b>ViceHUD Native v0.10.0</b></font>"
+        std::string hdr = "<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#38BDF8\"><b>ViceHUD Native v0.10.1</b></font>"
                           "<font face=\"$font0\" size=\"24\" color=\"#94A3B8\">  ·  离线设置 (" +
                           std::to_string(ms.row + 1) + "/" + std::to_string(ms.total_rows) + ")";
         if (ms.items_above > 0) hdr += " ↑" + std::to_string(ms.items_above);
@@ -2635,7 +2672,7 @@ public:
 
         last_suppress_mask_ = 0;
         installed = true;
-        logf("PadBridge v0.10.0 [%s]: Installed scePadReadState hook (%zu B) @ 0x%llx -> MBOX 0x%llx (orig=0x%llx)",
+        logf("PadBridge v0.10.1 [%s]: Installed scePadReadState hook (%zu B) @ 0x%llx -> MBOX 0x%llx (orig=0x%llx)",
              g_gp->version_name, g_gp->pad_stub_size,
              static_cast<unsigned long long>(kPadCaveAddr),
              static_cast<unsigned long long>(kPadMboxAddr),
@@ -3020,16 +3057,6 @@ struct Candidate {
     std::string formatted;
 };
 
-const GameProfile* detect_game_profile(const GameMem& mem) {
-    uint8_t sig[8]{};
-    for (const auto& p : kProfiles) {
-        if (mem.read(p.player_ped_id, sig, 8) && std::memcmp(sig, kOrigPlayerPedPrologue, 8) == 0) {
-            return &p;
-        }
-    }
-    return nullptr;
-}
-
 void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, ViceConfig& cfg) {
     GameMem mem;
     mem.pid = pid;
@@ -3115,7 +3142,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         bridge.uninstall();
         return;
     }
-    logf("Attached v0.10.0 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s leonida_dir=%d",
+    logf("Attached v0.10.1 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s leonida_dir=%d",
          g_gp->version_name,
          static_cast<int>(pid), static_cast<unsigned long long>(pool_base),
          pool_cnt, pool_stride, static_cast<unsigned long long>(bank_pool),
@@ -3313,7 +3340,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         if (!paused && hud_ready != 0) {
             if (!startup_toast_sent) {
                 startup_toast_sent = true;
-                bridge.submit(std::string("~HC_0x") + kColorDispatch + "~ViceHUD Native v0.10.0~s~ 已启动", 2500);
+                bridge.submit(std::string("~HC_0x") + kColorDispatch + "~ViceHUD Native v0.10.1~s~ 已启动", 2500);
             }
             if (!card.installed && now - last_card_retry_ms >= 1000) {
                 last_card_retry_ms = now;
@@ -3733,7 +3760,10 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                     continue;
                 }
 
-                // prio == 1 (NPC) with configurable distance threshold, hysteresis & active-speaker lock
+                // prio == 1 (NPC) with configurable off/1/2 line limit, distance threshold, hysteresis & active-speaker lock
+                if (cfg.npc_max_lines <= 0) {
+                    continue;
+                }
                 float npc_g = 0.0f;
                 bool npc_ok = false;
                 const char* npc_bus = "NoAE";
@@ -3881,7 +3911,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
 
         if (now - last_stat_ms >= 30000) {
             last_stat_ms = now;
-            logf("Heartbeat v0.10.0 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
+            logf("Heartbeat v0.10.1 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
                  g_gp->version_name,
                  static_cast<int>(pid), card.installed ? 1 : 0, pad.installed ? 1 : 0, bank_cache.size(),
                  static_cast<unsigned long long>(total_shown_sub),
@@ -3938,7 +3968,7 @@ int main() {
     }
 
     g_log = fopen(kLogPath, "wb");
-    logf("ViceHUD Native PS5 v0.10.0 starting (pid=%d, dual-build 01.002.001 + 01.003.001 standalone payload)", static_cast<int>(my_pid));
+    logf("ViceHUD Native PS5 v0.10.1 starting (pid=%d, multi-title PPSA* + dual-build 01.002.001 + 01.003.001 standalone payload)", static_cast<int>(my_pid));
 
     ViceConfig cfg;
     if (cfg.load(kConfigPath)) {
@@ -3989,9 +4019,10 @@ int main() {
             logf("Stop sentinel %s detected; exiting", kStopPath);
             break;
         }
-        pid_t pid = find_gta6_pid();
+        char tid[16]{};
+        pid_t pid = find_gta6_pid(tid);
         if (pid > 0) {
-            logf("Found GTA VI (PPSA38500) PID=%d", static_cast<int>(pid));
+            logf("Found GTA VI (%s) PID=%d", tid[0] ? tid : "PPSA*", static_cast<int>(pid));
             run_session(pid, bank_tbl, track_cache, cfg);
             if (!g_stop) sleep(3);
         } else {
@@ -4000,7 +4031,7 @@ int main() {
     }
 
     web_srv.stop();
-    logf("ViceHUD Native PS5 v0.10.0 stopped cleanly");
+    logf("ViceHUD Native PS5 v0.10.1 stopped cleanly");
     if (g_log) fclose(g_log);
     {
         FILE* pf = fopen(kPidPath, "rb");
