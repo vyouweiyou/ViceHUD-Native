@@ -379,7 +379,7 @@ struct MenuSizeMetrics {
     int hdr_tab_sz      = 30;
     int ftr_top_sz      = 27;
     int ftr_bot_sz      = 24;
-    float est_line_h    = 44.0f; // Baseline single-line height (refined live from Scaleform measured_h/3)
+    float est_line_h    = 52.0f; // Baseline single-line height (refined live from Scaleform measured_h/3)
     float focus_pad_v   = 12.0f;
 };
 
@@ -402,7 +402,7 @@ inline MenuSizeMetrics get_menu_size_metrics(MenuSizePreset preset) noexcept {
         m.hdr_tab_sz    = 26;
         m.ftr_top_sz    = 23;
         m.ftr_bot_sz    = 21;
-        m.est_line_h    = 37.0f;
+        m.est_line_h    = 43.5f;
         m.focus_pad_v   = 10.0f;
     } else if (preset == MenuSizePreset::Large) {
         m.card_w_normal = 1480.0f;
@@ -421,7 +421,7 @@ inline MenuSizeMetrics get_menu_size_metrics(MenuSizePreset preset) noexcept {
         m.hdr_tab_sz    = 38;
         m.ftr_top_sz    = 34;
         m.ftr_bot_sz    = 30;
-        m.est_line_h    = 59.0f;
+        m.est_line_h    = 69.5f;
         m.focus_pad_v   = 14.0f;
     }
     return m;
